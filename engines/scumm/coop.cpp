@@ -423,12 +423,17 @@ void Coop::selfTest() {
 		}
 		debug(0, "Coop: kid %d tick %d room %d ego %d cutscene %d input %d together %d carried %d/%d/%d", _kid, _ticks, _vm->_currentRoom,
 			_vm->VAR(_vm->VAR_EGO), _vm->vm.cutSceneStackPointer, _vm->_userPut, _together, count[1], count[2], count[3]);
+		Common::String mine;
+		for (int i = 1; i <= count[_kid]; i++)
+			mine += Common::String::format(" %d", _vm->findInventory(_kid, i));
+		debug(0, "Coop: kid %d carries:%s", _kid, mine.c_str());
 	}
 	if (_test > 0 && _togetherTicks == 150) {
 		int obj = _vm->findInventory(_kid, _test);
 		if (obj && _peerKid) {
-			debug(0, "Coop: test: object %d goes from actor %d to actor %d", obj, _kid, _peerKid);
-			_vm->setOwnerOf(obj, _peerKid);
+			// The way the player does it: "give" it to the other kid's portrait.
+			debug(0, "Coop: test: actor %d sends object %d to actor %d", _kid, obj, _peerKid);
+			_vm->doSentence(18, obj, _peerKid);
 		} else {
 			debug(0, "Coop: test: actor %d carries nothing to hand over", _kid);
 		}
