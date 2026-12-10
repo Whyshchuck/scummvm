@@ -11,6 +11,8 @@ MODULE_OBJS := \
 	cdda.o \
 	charset.o \
 	charset-fontdata.o \
+	coop.o \
+	coop_net.o \
 	costume.o \
 	cursor.o \
 	debugger.o \

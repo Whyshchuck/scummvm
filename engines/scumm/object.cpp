@@ -19,6 +19,7 @@
  *
  */
 
+#include "scumm/coop.h"
 #include "scumm/actor.h"
 #include "scumm/bomp.h"
 #include "scumm/charset.h"
@@ -41,6 +42,9 @@ void ScummEngine::addObjectToInventory(uint obj, uint room) {
 	FindObjectInRoom foir;
 
 	debug(1, "Adding object %d from room %d into inventory", obj, room);
+
+	if (_coop)
+		_coop->noteInventory(obj, room);
 
 	if (whereIsObject(obj) == WIO_FLOBJECT) {
 		idx = getObjectIndex(obj);

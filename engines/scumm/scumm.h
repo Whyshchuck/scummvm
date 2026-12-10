@@ -118,6 +118,7 @@ enum {
 void debugC(int level, MSVC_PRINTF const char *s, ...) GCC_PRINTF(2, 3);
 
 struct VerbSlot;
+class Coop;
 struct ObjectData;
 
 enum {
@@ -535,6 +536,7 @@ extern const char *const insaneKeymapId;
  */
 class ScummEngine : public Engine, public Common::Serializable {
 	friend class ScummDebugger;
+	friend class Coop;
 	friend class CharsetRenderer;
 	friend class CharsetRendererClassic;
 	friend class CharsetRendererTownsClassic;
@@ -558,6 +560,10 @@ public:
 	Sound *_sound = nullptr;
 
 	VerbSlot *_verbs = nullptr;
+
+	/** Two players in one world, each in a copy of the game: see coop.h. */
+	Coop *_coop = nullptr;
+	bool _coopTried = false;
 	ObjectData *_objs = nullptr;
 
 	// Core variables

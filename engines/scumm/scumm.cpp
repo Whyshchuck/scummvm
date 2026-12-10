@@ -39,6 +39,7 @@
 #include "graphics/cursorman.h"
 #include "graphics/macgui/macfontmanager.h"
 
+#include "scumm/coop.h"
 #include "scumm/akos.h"
 #include "scumm/charset.h"
 #include "scumm/costume.h"
@@ -2794,6 +2795,11 @@ Common::Error ScummEngine::go() {
 		if (_game.platform == Common::kPlatformNES && _game.id == GID_MANIAC && !(_game.features & GF_DEMO)) {
 			playNESTitleScreens();
 		}
+		// Before the first script runs: it has to see everything that is picked up.
+		if (!_coopTried) {
+			_coopTried = true;
+			_coop = Coop::create(this);
+		}
 		runBootscript();
 	} else {
 		_loadFromLauncher = true; // The only purpose of this is triggering the IQ points update for INDY3/4
@@ -3145,6 +3151,14 @@ void ScummEngine_v0::scummLoop(int delta) {
 }
 
 void ScummEngine::scummLoop(int delta) {
+	if (!_coopTried) {
+		// (A game loaded from the launcher never ran the boot script.)
+		_coopTried = true;
+		_coop = Coop::create(this);
+	}
+	if (_coop)
+		_coop->tick();
+
 	// Notify the script about how much time has passed, in jiffies
 	if (VAR_TIMER != 0xFF)
 		VAR(VAR_TIMER) = delta;
