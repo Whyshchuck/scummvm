@@ -583,6 +583,12 @@ void Coop::updateLayout() {
 			put(kCoopView, 0, _view);
 		}
 	}
+	if (_host) {
+		static const char *const names[4] = { "", "Bernard", "Laverne", "Hoagie" };
+		const char *ask = "click with your mouse";
+		coopWinDecor(_view == kCoopViewSplit, names[_kid & 3], names[_peerKid & 3],
+			(_together && !_mouse) ? ask : "", (_together && !_peerMouse) ? ask : "");
+	}
 	int want;
 	if (_view == kCoopViewSplit)
 		want = _host ? kCoopLayoutLeft : kCoopLayoutRight;

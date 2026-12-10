@@ -91,8 +91,113 @@ static LRESULT CALLBACK coopProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+// What the window says around the pictures: who plays in each half, a note
+// for each (a player who has no mouse yet is asked to click), the keys.
+static bool g_coopSplit = false;
+static wchar_t g_coopLabel[2][48];
+static wchar_t g_coopNote[2][64];
+
+// Where a game's picture goes in the window: all of it for one game, a half
+// each for two; always 4:3, with room for a line of text below.
+static RECT coopPicture(const RECT &client, bool split, int side) {
+	int w = client.right, h = client.bottom;
+	int line = h / 36;
+	int pw, ph, x;
+	if (split) {
+		int half = w / 2, margin = w / 96;
+		pw = half - 2 * margin;
+		ph = pw * 3 / 4;
+		if (ph > h - 5 * line) {
+			ph = h - 5 * line;
+			pw = ph * 4 / 3;
+		}
+		// A whole number of screen pixels for every pixel of the game, when
+		// that costs little of the size.
+		int k = half / 320;
+		if (k >= 1 && k * 240 <= h - 5 * line && k * 320 * 100 >= pw * 88) {
+			pw = k * 320;
+			ph = k * 240;
+		}
+		x = side * half + (half - pw) / 2;
+	} else {
+		ph = h - 3 * line;
+		pw = ph * 4 / 3;
+		if (pw > w) {
+			pw = w;
+			ph = pw * 3 / 4;
+		}
+		int k = pw / 320;
+		if (k >= 1 && k * 320 * 100 >= pw * 88) {
+			pw = k * 320;
+			ph = k * 240;
+		}
+		x = (w - pw) / 2;
+	}
+	RECT r;
+	r.left = x;
+	r.top = (h - ph) / 2 - (split ? line / 2 : 0);
+	if (r.top < 0)
+		r.top = 0;
+	r.right = x + pw;
+	r.bottom = r.top + ph;
+	return r;
+}
+
+static void coopPaint(HWND hwnd) {
+	PAINTSTRUCT ps;
+	HDC dc = BeginPaint(hwnd, &ps);
+	RECT client;
+	GetClientRect(hwnd, &client);
+	FillRect(dc, &client, (HBRUSH)GetStockObject(BLACK_BRUSH));
+	int line = client.bottom / 36;
+	HFONT font = CreateFontW(line, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+	HFONT small = CreateFontW(line * 3 / 4, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+	HGDIOBJ old = SelectObject(dc, font);
+	SetBkMode(dc, TRANSPARENT);
+
+	EnterCriticalSection(&g_coopLock);
+	bool split = g_coopSplit;
+	wchar_t label[2][48], note[2][64];
+	memcpy(label, g_coopLabel, sizeof(label));
+	memcpy(note, g_coopNote, sizeof(note));
+	LeaveCriticalSection(&g_coopLock);
+
+	for (int side = 0; side < (split ? 2 : 1); side++) {
+		RECT pic = coopPicture(client, split, side);
+		// A thin frame around the picture.
+		RECT frame = { pic.left - 2, pic.top - 2, pic.right + 2, pic.bottom + 2 };
+		HBRUSH edge = CreateSolidBrush(RGB(70, 60, 90));
+		FrameRect(dc, &frame, edge);
+		DeleteObject(edge);
+		if (!split)
+			break;
+		RECT text = { pic.left, pic.bottom + line / 3, pic.right, pic.bottom + line / 3 + line * 3 / 2 };
+		bool asking = note[side][0] != 0;
+		SetTextColor(dc, asking ? RGB(255, 230, 90) : RGB(200, 195, 215));
+		wchar_t both[128];
+		wsprintfW(both, asking ? L"%s  \x2014  %s" : L"%s", label[side], note[side]);
+		DrawTextW(dc, both, -1, &text, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
+	}
+
+	SelectObject(dc, small);
+	SetTextColor(dc, RGB(110, 105, 125));
+	RECT keys = { 0, client.bottom - line * 3 / 2, client.right, client.bottom };
+	DrawTextW(dc, L"F2  save        F3  load        F10  quit", -1, &keys, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+	SelectObject(dc, old);
+	DeleteObject(font);
+	DeleteObject(small);
+	EndPaint(hwnd, &ps);
+}
+
 // The window both games are shown in.
 static LRESULT CALLBACK coopScreenProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+	if (msg == WM_PAINT) {
+		coopPaint(hwnd);
+		return 0;
+	}
+	if (msg == WM_ERASEBKGND)
+		return 1;
 	if (msg == WM_CLOSE) {
 		// Closing it is leaving the game: the same as F10.
 		CoopRaw ev;
@@ -122,7 +227,9 @@ static DWORD WINAPI coopThread(LPVOID started) {
 		sc.hInstance = wc.hInstance;
 		sc.lpszClassName = kCoopScreenClass;
 		sc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
-		sc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1001));
+		wchar_t icon[MAX_PATH];
+		if (GetEnvironmentVariableW(L"SCUMMVM_COOP_ICON", icon, MAX_PATH))
+			sc.hIcon = (HICON)LoadImageW(nullptr, icon, IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);
 		RegisterClassW(&sc);
 		MONITORINFO mi;
 		mi.cbSize = sizeof(mi);
@@ -209,19 +316,34 @@ bool coopWinLayout(int layout) {
 		ShowWindow(g_coopWindow, SW_HIDE);
 		return true;
 	}
-	RECT r;
-	GetClientRect(g_coopScreen, &r);
-	int x = 0, w = r.right, h = r.bottom;
-	if (layout == kCoopLayoutLeft) {
-		w /= 2;
-	} else if (layout == kCoopLayoutRight) {
-		x = w / 2;
-		w -= w / 2;
-	}
-	SetWindowPos(g_coopWindow, HWND_TOP, x, 0, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+	RECT client;
+	GetClientRect(g_coopScreen, &client);
+	RECT r = coopPicture(client, layout != kCoopLayoutWhole, layout == kCoopLayoutRight ? 1 : 0);
+	SetWindowPos(g_coopWindow, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
 	if (g_coopIsHost && layout == kCoopLayoutWhole)
 		SetForegroundWindow(g_coopScreen);
 	return true;
+}
+
+// What the window says around the pictures (the host's business).
+void coopWinDecor(int split, const char *left, const char *right, const char *noteLeft, const char *noteRight) {
+	if (!g_coopScreen)
+		return;
+	wchar_t label[2][48], note[2][64];
+	MultiByteToWideChar(CP_UTF8, 0, left, -1, label[0], 48);
+	MultiByteToWideChar(CP_UTF8, 0, right, -1, label[1], 48);
+	MultiByteToWideChar(CP_UTF8, 0, noteLeft, -1, note[0], 64);
+	MultiByteToWideChar(CP_UTF8, 0, noteRight, -1, note[1], 64);
+	EnterCriticalSection(&g_coopLock);
+	bool same = g_coopSplit == (split != 0) && !memcmp(label, g_coopLabel, sizeof(label)) && !memcmp(note, g_coopNote, sizeof(note));
+	if (!same) {
+		g_coopSplit = split != 0;
+		memcpy(g_coopLabel, label, sizeof(label));
+		memcpy(g_coopNote, note, sizeof(note));
+	}
+	LeaveCriticalSection(&g_coopLock);
+	if (!same)
+		InvalidateRect(g_coopScreen, nullptr, TRUE);
 }
 
 // One of the copies of the game is what the user is looking at.
@@ -284,6 +406,7 @@ namespace Scumm {
 bool coopWinStart(bool) { return false; }
 int coopWinPoll(CoopRaw *, int) { return 0; }
 bool coopWinLayout(int) { return true; }
+void coopWinDecor(int, const char *, const char *, const char *, const char *) {}
 bool coopWinActive() { return false; }
 void coopWinPark(bool) {}
 int coopWinGameWidth() { return 640; }

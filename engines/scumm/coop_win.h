@@ -44,6 +44,7 @@ enum CoopLayout {
 bool coopWinStart(bool host);
 int coopWinPoll(CoopRaw *out, int max);
 bool coopWinLayout(int layout);
+void coopWinDecor(int split, const char *left, const char *right, const char *noteLeft, const char *noteRight);
 bool coopWinActive();
 void coopWinPark(bool on);
 int coopWinGameWidth();
