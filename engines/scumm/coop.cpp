@@ -20,6 +20,7 @@
  */
 
 #include "common/debug.h"
+#include "common/file.h"
 #include "common/memstream.h"
 #include "common/savefile.h"
 #include "common/textconsole.h"
@@ -28,6 +29,7 @@
 #include "scumm/coop.h"
 #include "scumm/coop_dott.h"
 #include "scumm/coop_net.h"
+#include "scumm/gfx.h"
 #include "scumm/object.h"
 #include "scumm/resource.h"
 #include "scumm/scumm.h"
@@ -46,6 +48,7 @@ enum {
 	kCoopClass = 'C',
 	kCoopOwner = 'O',   // byte: the owner; the object is in no inventory
 	kCoopCarried = 'I', // byte: the owner; followed by the inventory object
+	kCoopName = 'N',    // followed by the object's new name
 	kCoopRecord = 8
 };
 
@@ -54,6 +57,22 @@ static const int kCoopFirstKidVerb = 103;
 
 // Where a game that was handed over is kept before it is loaded.
 static const int kCoopSlot = 98;
+
+// The thing that is in the Chron-O-John, and the three of them: where each
+// stands, and the glow shown in it (an actor the game keeps for effects).
+static const int kCoopVarInJohn = 212;
+static const int kCoopGlowActor = 5;
+static const struct {
+	int room, object, x, y, costume;
+} kCoopJohns[3] = {
+	{ 29, 217, 242, 111, 143 },
+	{ 11, 51, 367, 88, 58 },
+	{ 57, 591, 248, 100, 299 }
+};
+
+static bool coopIsJohn(int obj) {
+	return obj == kCoopJohns[0].object || obj == kCoopJohns[1].object || obj == kCoopJohns[2].object;
+}
 
 Coop *Coop::create(ScummEngine *vm) {
 	const char *mode = coopNetSetting("SCUMMVM_COOP");
@@ -79,7 +98,7 @@ Coop *Coop::create(ScummEngine *vm) {
 }
 
 Coop::Coop(ScummEngine *vm, bool host, int kid) : _vm(vm), _host(host), _kid(kid), _peerKid(0), _linked(false), _together(false),
-		_loading(false), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
+		_loading(false), _johnChanged(false), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
 	_vars = kCoopDottVars;
 	_numVars = ARRAYSIZE(kCoopDottVars);
 	_bits = kCoopDottBits;
@@ -150,6 +169,35 @@ void Coop::snapshot() {
 		_seenOwner[i] = _vm->_objectOwnerTable[i];
 		_seenClass[i] = _vm->_classData[i];
 	}
+	_seenNames.clear();
+	for (int i = 0; i < _vm->_numNewNames; i++) {
+		if (_vm->_newNames[i])
+			_seenNames[_vm->_newNames[i]] = nameOf(i);
+	}
+}
+
+// The name an object was given, as the game keeps it.
+Common::String Coop::nameOf(int slot) const {
+	const byte *p = _vm->getResourceAddress(rtObjectName, slot);
+	return p ? Common::String((const char *)p, _vm->resStrLen(p)) : Common::String();
+}
+
+void Coop::setName(int obj, const Common::String &name) {
+	for (int i = 0; i < _vm->_numNewNames; i++) {
+		if (_vm->_newNames[i] == obj) {
+			_vm->_res->nukeResource(rtObjectName, i);
+			_vm->_newNames[i] = 0;
+			break;
+		}
+	}
+	for (int i = 0; i < _vm->_numNewNames; i++) {
+		if (_vm->_newNames[i] == 0) {
+			_vm->loadPtrToResource(rtObjectName, i, (const byte *)name.c_str());
+			_vm->_newNames[i] = obj;
+			return;
+		}
+	}
+	warning("Coop: no room for the new name of object %d", obj);
 }
 
 void Coop::sendChanges() {
@@ -180,6 +228,19 @@ void Coop::sendChanges() {
 		if (_vm->_objectOwnerTable[i] != _seenOwner[i]) {
 			_seenOwner[i] = _vm->_objectOwnerTable[i];
 			putOwner(i);
+		}
+	}
+	// New names. (Every Chron-O-John is named by the copy it is in.)
+	for (int i = 0; i < _vm->_numNewNames; i++) {
+		int obj = _vm->_newNames[i];
+		if (!obj || coopIsJohn(obj))
+			continue;
+		Common::String name = nameOf(i);
+		if (!_seenNames.contains(obj) || _seenNames[obj] != name) {
+			_seenNames[obj] = name;
+			put(kCoopName, obj, name.size());
+			for (uint c = 0; c < name.size(); c++)
+				_out.push_back((byte)name[c]);
 		}
 	}
 }
@@ -241,7 +302,7 @@ int Coop::apply(const byte *p, int len) {
 		byte extra = p[1];
 		int index = READ_LE_UINT16(p + 2);
 		uint32 value = READ_LE_UINT32(p + 4);
-		uint32 more = (type == kCoopGame || type == kCoopCarried) ? value : 0;
+		uint32 more = (type == kCoopGame || type == kCoopCarried || type == kCoopName) ? value : 0;
 		if ((uint32)(len - used - kCoopRecord) < more)
 			break;
 		const byte *data = p + kCoopRecord;
@@ -264,6 +325,8 @@ int Coop::apply(const byte *p, int len) {
 		case kCoopVar:
 			for (int i = 0; i < _numVars; i++) {
 				if (_vars[i] == index) {
+					if (index == kCoopVarInJohn && _vm->_scummVars[index] != (int32)value)
+						_johnChanged = true;
 					_vm->_scummVars[index] = (int32)value;
 					_seenVars[i] = (int32)value;
 					break;
@@ -320,6 +383,14 @@ int Coop::apply(const byte *p, int len) {
 					redraw = true;
 			}
 			break;
+		case kCoopName:
+			if (index > 0 && index < n) {
+				Common::String name((const char *)data, more);
+				setName(index, name);
+				_seenNames[index] = name;
+				inventory = true;
+			}
+			break;
 		default:
 			warning("Coop: unknown record %d", type);
 			break;
@@ -349,6 +420,61 @@ void Coop::receive() {
 			_in = rest;
 		}
 	}
+}
+
+// The other copy put something into the Chron-O-John, or took it out. Do
+// here what the game's own scripts do where that happens: name all three
+// after what is in them, and light or darken the one we are looking at.
+void Coop::chronOJohnChanged() {
+	int item = _vm->_scummVars[kCoopVarInJohn];
+	// "(name of the object in variable 212) in toilet"
+	static const char full[] = { (char)0xFF, 0x06, (char)0xD4, 0x00, ' ', 'i', 'n', ' ', 't', 'o', 'i', 'l', 'e', 't' };
+	for (int i = 0; i < 3; i++) {
+		setName(kCoopJohns[i].object, item ? Common::String(full, sizeof(full)) : Common::String("toilet"));
+
+		if (kCoopJohns[i].room != _vm->_currentRoom)
+			continue;
+		Actor *a = _vm->derefActor(kCoopGlowActor, "Coop::chronOJohnChanged");
+		bool glowing = a->isInCurrentRoom() && a->_costume == kCoopJohns[i].costume;
+		if (item && !glowing) {
+			// (The game uses this actor for other effects as well.)
+			if (a->isInCurrentRoom())
+				continue;
+			a->initActor(0);
+			a->setActorCostume(kCoopJohns[i].costume);
+			a->_ignoreBoxes = 1;
+			a->_forceClip = 0;
+			a->setScale(255, 255);
+			a->putActor(kCoopJohns[i].x, kCoopJohns[i].y, kCoopJohns[i].room);
+			a->animateActor(250);
+			a->animateActor(6);
+		} else if (!item && glowing) {
+			a->putActor(0, 0, 0);
+		}
+	}
+	if (_vm->vm.cutSceneStackPointer == 0)
+		_vm->runInventoryScript(0);
+}
+
+// SCUMMVM_COOP_SHOT=path: write what is on the game screen now and then.
+void Coop::screenshot() {
+	const char *path = coopNetSetting("SCUMMVM_COOP_SHOT");
+	const char *everyText = coopNetSetting("SCUMMVM_COOP_SHOT_EVERY");
+	int every = everyText ? atoi(everyText) : 50;
+	if (!path || every < 1 || _ticks % every != 0)
+		return;
+	VirtScreen *vs = &_vm->_virtscr[kMainVirtScreen];
+	Common::DumpFile f;
+	if (!f.open(Common::Path(Common::String::format("%s-%d-%04d.ppm", path, _kid, _ticks), Common::Path::kNativeSeparator)))
+		return;
+	Common::String head = Common::String::format("P6\n%d %d\n255\n", _vm->_screenWidth, vs->h);
+	f.write(head.c_str(), head.size());
+	for (int y = 0; y < vs->h; y++) {
+		const byte *row = vs->getPixels(0, y);
+		for (int x = 0; x < _vm->_screenWidth; x++)
+			f.write(&_vm->_currentPalette[row[x] * 3], 3);
+	}
+	f.close();
 }
 
 // Whatever the story or the player did, this copy plays one kid. When
@@ -391,6 +517,10 @@ void Coop::tick() {
 			debug(0, "Coop: playing together");
 		}
 		receive();
+		if (_johnChanged && !_loading && _vm->vm.cutSceneStackPointer == 0) {
+			_johnChanged = false;
+			chronOJohnChanged();
+		}
 		if (_host && !_together && canHandOver())
 			handOver();
 		else if (_together && !_loading)
@@ -403,6 +533,8 @@ void Coop::tick() {
 	// Until the game has been handed over, the other copy has nothing to do.
 	if (_host || _together)
 		stayWithKid();
+	_ticks++;
+	screenshot();
 	if (_log || _test)
 		selfTest();
 }
@@ -411,7 +543,6 @@ void Coop::tick() {
 // a while after the copies started playing together, hand the n-th thing our
 // kid carries to the other kid, as the Chron-O-John would.
 void Coop::selfTest() {
-	_ticks++;
 	if (_together && !_loading)
 		_togetherTicks++;
 	if (_log && _ticks % 75 == 0) {
@@ -426,7 +557,44 @@ void Coop::selfTest() {
 		Common::String mine;
 		for (int i = 1; i <= count[_kid]; i++)
 			mine += Common::String::format(" %d", _vm->findInventory(_kid, i));
-		debug(0, "Coop: kid %d carries:%s", _kid, mine.c_str());
+		debug(0, "Coop: kid %d carries:%s; in the Chron-O-John: %d", _kid, mine.c_str(), _vm->_scummVars[kCoopVarInJohn]);
+	}
+	int john = kCoopJohns[_kid == 1 ? 0 : (_kid == 3 ? 1 : 2)].object;
+	if (_test == 7) {
+		// Put the first thing we carry into the Chron-O-John.
+		const char *atText = coopNetSetting("SCUMMVM_COOP_TEST_AT");
+		int at = atText ? atoi(atText) : 150;
+		if (_togetherTicks == at) {
+			int obj = _vm->findInventory(_kid, 1);
+			debug(0, "Coop: test: actor %d puts object %d into the Chron-O-John", _kid, obj);
+			if (obj)
+				_vm->doSentence(7, obj, john);
+		}
+		// Then step aside, so that the Chron-O-John can be seen.
+		if (_togetherTicks == at + 180) {
+			Actor *ego = _vm->derefActor(_kid, "Coop::selfTest");
+			ego->startWalkActor(ego->getPos().x - 90, ego->getPos().y + 10, -1);
+		}
+		return;
+	}
+	if (_test == 9) {
+		// Take out whatever turns up in the Chron-O-John, after letting it
+		// glow for a while, and then step aside.
+		static int since = 0, taken = 0;
+		if (!_vm->_scummVars[kCoopVarInJohn])
+			since = 0;
+		else if (!since)
+			since = _togetherTicks;
+		if (since && _togetherTicks > 200 && _togetherTicks - since >= 160 && _togetherTicks - taken > 120) {
+			debug(0, "Coop: test: actor %d takes object %d out of the Chron-O-John", _kid, _vm->_scummVars[kCoopVarInJohn]);
+			_vm->doSentence(9, john, 0);
+			taken = _togetherTicks;
+		}
+		if (taken && _togetherTicks - taken == 90) {
+			Actor *ego = _vm->derefActor(_kid, "Coop::selfTest");
+			ego->startWalkActor(ego->getPos().x - 90, ego->getPos().y + 10, -1);
+		}
+		return;
 	}
 	if (_test > 0 && _togetherTicks == 150) {
 		int obj = _vm->findInventory(_kid, _test);

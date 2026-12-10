@@ -23,6 +23,8 @@
 #define SCUMM_COOP_H
 
 #include "common/array.h"
+#include "common/hashmap.h"
+#include "common/str.h"
 #include "common/scummsys.h"
 
 namespace Scumm {
@@ -65,6 +67,15 @@ private:
 	void takeOver(const byte *data, uint32 size);
 	void stayWithKid();
 
+	// The game keeps one thing "in the Chron-O-John": it glows in all three
+	// of them and any kid can take it out. The glow is put there by the
+	// script of whoever puts the thing in, or when a room is entered, so a
+	// copy that is told about it has to light its own Chron-O-John.
+	void chronOJohnChanged();
+	void setName(int obj, const Common::String &name);
+	Common::String nameOf(int slot) const;
+	void screenshot();
+
 	void put(byte type, uint16 index, uint32 value, byte extra = 0);
 	void putOwner(int obj);
 	int inventorySlot(int obj) const;
@@ -86,6 +97,7 @@ private:
 	Common::Array<byte> _seenState;
 	Common::Array<byte> _seenOwner;
 	Common::Array<uint32> _seenClass;
+	Common::HashMap<int, Common::String> _seenNames;
 
 	Common::Array<byte> _out;
 	Common::Array<byte> _in;
@@ -95,6 +107,8 @@ private:
 	bool _together;
 	/** The game handed over is being loaded. */
 	bool _loading;
+	/** What is in the Chron-O-John changed over there. */
+	bool _johnChanged;
 
 	// For trying things out without anybody at the mouse.
 	void selfTest();
