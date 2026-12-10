@@ -57,6 +57,7 @@ enum {
 	kCoopMouse = 'M',   // value: the mouse this copy listens to
 	kCoopTyping = 'F',  // this copy has the keyboard now
 	kCoopQuit = 'Q',
+	kCoopView = 'W',    // value: what the window shows now (from the host)
 	kCoopAskSave = 's', // to the host: save the game
 	kCoopAskLoad = 'l', // to the host: load the saved game
 	kCoopRecord = 8
@@ -67,6 +68,12 @@ static const int kCoopFirstKidVerb = 103;
 
 // Where a game that was handed over is kept before it is loaded.
 static const int kCoopSlot = 98;
+
+// What the one window shows.
+enum {
+	kCoopViewHost = 0, // the host's game on all of it
+	kCoopViewSplit = 1 // a half each
+};
 
 // The thing that is in the Chron-O-John, and the three of them: where each
 // stands, and the glow shown in it (an actor the game keeps for effects).
@@ -108,7 +115,7 @@ Coop *Coop::create(ScummEngine *vm) {
 }
 
 Coop::Coop(ScummEngine *vm, bool host, int kid) : _vm(vm), _host(host), _kid(kid), _peerKid(0), _linked(false), _together(false),
-		_loading(false), _johnChanged(false), _split(false), _injecting(false), _layout(kCoopLayoutNone), _mouseX(160), _mouseY(100),
+		_loading(false), _johnChanged(false), _split(false), _injecting(false), _layout(kCoopLayoutNone), _view(kCoopViewHost), _mouseX(160), _mouseY(100),
 		_mouse(0), _peerMouse(0), _lastClicker(0), _keyboard(host), _shift(false), _lastKid(kid), _reloading(false), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
 	_vars = kCoopDottVars;
 	_numVars = ARRAYSIZE(kCoopDottVars);
@@ -117,7 +124,7 @@ Coop::Coop(ScummEngine *vm, bool host, int kid) : _vm(vm), _host(host), _kid(kid
 	_log = coopNetSetting("SCUMMVM_COOP_LOG") != nullptr;
 	const char *test = coopNetSetting("SCUMMVM_COOP_TEST");
 	_test = test ? atoi(test) : 0;
-	_split = coopNetSetting("SCUMMVM_COOP_SPLIT") != nullptr && coopWinStart();
+	_split = coopNetSetting("SCUMMVM_COOP_SPLIT") != nullptr && coopWinStart(_host);
 	if (_split && !_host) {
 		// Until the game is handed over, this copy is neither seen nor heard.
 		_vm->_mixer->muteSoundType(Audio::Mixer::kPlainSoundType, true);
@@ -354,6 +361,11 @@ int Coop::apply(const byte *p, int len) {
 			loadGame();
 			continue;
 		}
+		if (type == kCoopView) {
+			if (!_host)
+				_view = (int)value;
+			continue;
+		}
 		if (type == kCoopQuit) {
 			coopWinPark(false);
 			Engine::quitGame();
@@ -560,10 +572,22 @@ bool Coop::blocksVerb(int clickArea, int verb) const {
 	return !giving;
 }
 
-// Where our window should be: the host has the whole screen until the other
-// copy joins in, then each has a half.
+// What is seen is decided in one place, by the host: its own game on the
+// whole window until the other copy plays along, then a half each. The
+// other copy shows itself where it is told to.
 void Coop::updateLayout() {
-	int want = _host ? (_together ? kCoopLayoutLeft : kCoopLayoutWhole) : (_together ? kCoopLayoutRight : kCoopLayoutHidden);
+	if (_host) {
+		int view = _together ? kCoopViewSplit : kCoopViewHost;
+		if (view != _view) {
+			_view = view;
+			put(kCoopView, 0, _view);
+		}
+	}
+	int want;
+	if (_view == kCoopViewSplit)
+		want = _host ? kCoopLayoutLeft : kCoopLayoutRight;
+	else
+		want = _host ? kCoopLayoutWhole : kCoopLayoutHidden;
 	if (want != _layout && coopWinLayout(want))
 		_layout = want;
 }
@@ -730,12 +754,18 @@ void Coop::tick() {
 		_in.clear();
 		_out.clear();
 		put(kCoopKid, 0, _kid);
+		_view = kCoopViewHost;
 	}
 	if (_linked && !coopNetConnected()) {
 		debug(0, "Coop: the other copy is gone");
 		_linked = false;
 		_together = false;
 		_loading = false;
+		// In split screen the two are one game: it is over.
+		if (_split) {
+			coopWinPark(false);
+			Engine::quitGame();
+		}
 	}
 	if (_linked) {
 		if (_loading && _vm->_saveLoadFlag == 0) {

@@ -41,7 +41,7 @@ enum CoopLayout {
 	kCoopLayoutRight = 3
 };
 
-bool coopWinStart();
+bool coopWinStart(bool host);
 int coopWinPoll(CoopRaw *out, int max);
 bool coopWinLayout(int layout);
 bool coopWinActive();

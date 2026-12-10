@@ -94,6 +94,8 @@ private:
 	bool _split;
 	bool _injecting;
 	int _layout;
+	/** What the window shows: decided by the host, which owns the window. */
+	int _view;
 	float _mouseX, _mouseY;
 	uint32 _mouse, _peerMouse, _lastClicker;
 	bool _keyboard;
