@@ -2795,8 +2795,7 @@ Common::Error ScummEngine::go() {
 		if (_game.platform == Common::kPlatformNES && _game.id == GID_MANIAC && !(_game.features & GF_DEMO)) {
 			playNESTitleScreens();
 		}
-		// Before the first script runs: it has to see everything that is picked up.
-		if (!_coopTried) {
+				if (!_coopTried) {
 			_coopTried = true;
 			_coop = Coop::create(this);
 		}

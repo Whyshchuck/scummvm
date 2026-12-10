@@ -38,6 +38,10 @@ class ScummEngine;
  * copy, which takes it over. The kids live in different centuries and do not
  * meet, so each copy only ever has to show its own part of the world.
  *
+ * The game does not start with two kids to play: the first copy (the host)
+ * plays alone until the other copy's kid can be switched to. Then it hands
+ * the whole game over, as a saved game, and from there on both play.
+ *
  * Set up from the environment: SCUMMVM_COOP is "host" or "join",
  * SCUMMVM_COOP_KID the actor to stay with (1 Bernard, 2 Laverne, 3 Hoagie)
  * and SCUMMVM_COOP_PORT the port on this machine (default 18474).
@@ -49,25 +53,28 @@ public:
 	/** Once per turn of the engine, before any script runs. */
 	void tick();
 
-	/** An object was put into the inventory, from this room. */
-	void noteInventory(int obj, int room);
-
 private:
-	Coop(ScummEngine *vm, int kid);
+	Coop(ScummEngine *vm, bool host, int kid);
 
 	void snapshot();
-	void sendAll();
 	void sendChanges();
 	void receive();
 	int apply(const byte *p, int len);
+	bool canHandOver() const;
+	void handOver();
+	void takeOver(const byte *data, uint32 size);
 	void stayWithKid();
 
 	void put(byte type, uint16 index, uint32 value, byte extra = 0);
-	bool inInventory(int obj) const;
+	void putOwner(int obj);
+	int inventorySlot(int obj) const;
+	bool portraitShown(int kid) const;
 	bool bit(int i) const;
 
 	ScummEngine *_vm;
+	bool _host;
 	int _kid;
+	int _peerKid;
 	const uint16 *_vars;
 	int _numVars;
 	const uint16 *_bits;
@@ -80,19 +87,21 @@ private:
 	Common::Array<byte> _seenOwner;
 	Common::Array<uint32> _seenClass;
 
-	/** The room every inventory object was taken from. */
-	Common::Array<byte> _invRoom;
-
 	Common::Array<byte> _out;
 	Common::Array<byte> _in;
+	/** The other copy is there. */
 	bool _linked;
+	/** Both copies have the same game and tell each other what changes. */
+	bool _together;
+	/** The game handed over is being loaded. */
+	bool _loading;
 
 	// For trying things out without anybody at the mouse.
 	void selfTest();
 	bool _log;
 	int _test;
 	int _ticks;
-	int _linkedTicks;
+	int _togetherTicks;
 };
 
 } // End of namespace Scumm

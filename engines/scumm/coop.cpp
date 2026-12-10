@@ -20,6 +20,8 @@
  */
 
 #include "common/debug.h"
+#include "common/memstream.h"
+#include "common/savefile.h"
 #include "common/textconsole.h"
 
 #include "scumm/actor.h"
@@ -33,18 +35,25 @@
 
 namespace Scumm {
 
-// Every change is one record: type, index, value, one more byte.
+// Every change is one record: type, one byte, index, value. Some are
+// followed by as many bytes as the value says.
 enum {
+	kCoopKid = 'K',     // value: the kid this copy stays with
+	kCoopGame = 'L',    // followed by a saved game
 	kCoopVar = 'V',
 	kCoopBit = 'B',
 	kCoopState = 'S',
-	kCoopOwner = 'O',
 	kCoopClass = 'C',
+	kCoopOwner = 'O',   // byte: the owner; the object is in no inventory
+	kCoopCarried = 'I', // byte: the owner; followed by the inventory object
 	kCoopRecord = 8
 };
 
 // The portraits that switch to Bernard, Laverne and Hoagie.
 static const int kCoopFirstKidVerb = 103;
+
+// Where a game that was handed over is kept before it is loaded.
+static const int kCoopSlot = 98;
 
 Coop *Coop::create(ScummEngine *vm) {
 	const char *mode = coopNetSetting("SCUMMVM_COOP");
@@ -66,37 +75,36 @@ Coop *Coop::create(ScummEngine *vm) {
 		return nullptr;
 	}
 	debug(0, "Coop: %s on port %d, staying with actor %d", host ? "hosting" : "joining", port, kid);
-	return new Coop(vm, kid);
+	return new Coop(vm, host, kid);
 }
 
-Coop::Coop(ScummEngine *vm, int kid) : _vm(vm), _kid(kid), _linked(false), _log(false), _test(0), _ticks(0), _linkedTicks(0) {
-	_log = coopNetSetting("SCUMMVM_COOP_LOG") != nullptr;
-	const char *test = coopNetSetting("SCUMMVM_COOP_TEST");
-	_test = test ? atoi(test) : 0;
+Coop::Coop(ScummEngine *vm, bool host, int kid) : _vm(vm), _host(host), _kid(kid), _peerKid(0), _linked(false), _together(false),
+		_loading(false), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
 	_vars = kCoopDottVars;
 	_numVars = ARRAYSIZE(kCoopDottVars);
 	_bits = kCoopDottBits;
 	_numBits = ARRAYSIZE(kCoopDottBits);
-	_invRoom.resize(_vm->_numGlobalObjects);
-	for (uint i = 0; i < _invRoom.size(); i++)
-		_invRoom[i] = 0;
+	_log = coopNetSetting("SCUMMVM_COOP_LOG") != nullptr;
+	const char *test = coopNetSetting("SCUMMVM_COOP_TEST");
+	_test = test ? atoi(test) : 0;
 }
 
 bool Coop::bit(int i) const {
 	return (_vm->_bitVars[i >> 3] & (1 << (i & 7))) != 0;
 }
 
-bool Coop::inInventory(int obj) const {
+int Coop::inventorySlot(int obj) const {
 	for (int i = 0; i < _vm->_numInventory; i++) {
 		if (_vm->_inventory[i] == obj)
-			return true;
+			return i;
 	}
-	return false;
+	return -1;
 }
 
-void Coop::noteInventory(int obj, int room) {
-	if (obj >= 0 && obj < (int)_invRoom.size())
-		_invRoom[obj] = (byte)room;
+// The game shows this kid's portrait: they can be switched to.
+bool Coop::portraitShown(int kid) const {
+	int slot = _vm->getVerbSlot(kCoopFirstKidVerb + kid - 1, 0);
+	return slot != 0 && _vm->_verbs[slot].curmode == 1;
 }
 
 void Coop::put(byte type, uint16 index, uint32 value, byte extra) {
@@ -107,6 +115,22 @@ void Coop::put(byte type, uint16 index, uint32 value, byte extra) {
 	WRITE_LE_UINT32(rec + 4, value);
 	for (int i = 0; i < kCoopRecord; i++)
 		_out.push_back(rec[i]);
+}
+
+// Who owns an object now. When somebody carries it, the object itself goes
+// along: the other copy may never have picked it up.
+void Coop::putOwner(int obj) {
+	byte owner = _vm->_objectOwnerTable[obj];
+	int slot = inventorySlot(obj);
+	const byte *data = (slot >= 0) ? _vm->getResourceAddress(rtInventory, slot) : nullptr;
+	if (!data) {
+		put(kCoopOwner, obj, 0, owner);
+		return;
+	}
+	uint32 size = _vm->getResourceSize(rtInventory, slot);
+	put(kCoopCarried, obj, size, owner);
+	for (uint32 i = 0; i < size; i++)
+		_out.push_back(data[i]);
 }
 
 // Take the world as it is now for what the other copy has.
@@ -125,20 +149,6 @@ void Coop::snapshot() {
 		_seenState[i] = _vm->_objectStateTable[i];
 		_seenOwner[i] = _vm->_objectOwnerTable[i];
 		_seenClass[i] = _vm->_classData[i];
-	}
-}
-
-// The whole world, for a copy that has just joined.
-void Coop::sendAll() {
-	int n = _vm->_numGlobalObjects;
-	for (int i = 0; i < _numVars; i++)
-		put(kCoopVar, _vars[i], (uint32)_vm->_scummVars[_vars[i]]);
-	for (int i = 0; i < _numBits; i++)
-		put(kCoopBit, _bits[i], bit(_bits[i]));
-	for (int i = 1; i < n; i++) {
-		put(kCoopState, i, _vm->_objectStateTable[i]);
-		put(kCoopClass, i, _vm->_classData[i]);
-		put(kCoopOwner, i, _vm->_objectOwnerTable[i], inInventory(i) ? _invRoom[i] : 0);
 	}
 }
 
@@ -169,9 +179,53 @@ void Coop::sendChanges() {
 		}
 		if (_vm->_objectOwnerTable[i] != _seenOwner[i]) {
 			_seenOwner[i] = _vm->_objectOwnerTable[i];
-			put(kCoopOwner, i, _seenOwner[i], inInventory(i) ? _invRoom[i] : 0);
+			putOwner(i);
 		}
 	}
+}
+
+// The host can give its game to the other copy when nothing is going on and
+// the other copy's kid is one of those the player can choose now.
+bool Coop::canHandOver() const {
+	if (!_peerKid || _vm->_saveLoadFlag != 0 || _vm->_currentRoom == 0)
+		return false;
+	if (_vm->vm.cutSceneStackPointer != 0 || _vm->_userPut <= 0)
+		return false;
+	int ego = _vm->VAR(_vm->VAR_EGO);
+	if (ego == _peerKid)
+		return portraitShown(_kid);
+	return portraitShown(_peerKid);
+}
+
+void Coop::handOver() {
+	Common::MemoryWriteStreamDynamic game(DisposeAfterUse::YES);
+	if (!_vm->saveState(&game)) {
+		warning("Coop: the game could not be handed over");
+		return;
+	}
+	uint32 size = (uint32)game.size();
+	debug(0, "Coop: handing the game over (%u bytes)", size);
+	put(kCoopGame, 0, size);
+	const byte *data = game.getData();
+	for (uint32 i = 0; i < size; i++)
+		_out.push_back(data[i]);
+	snapshot();
+	_together = true;
+}
+
+void Coop::takeOver(const byte *data, uint32 size) {
+	Common::String name;
+	Common::SeekableWriteStream *out = _vm->openSaveFileForWriting(kCoopSlot, false, name);
+	if (!out) {
+		warning("Coop: no room to keep the game that was handed over");
+		return;
+	}
+	out->write(data, size);
+	out->finalize();
+	delete out;
+	debug(0, "Coop: taking the game over (%u bytes)", size);
+	_vm->requestLoad(kCoopSlot);
+	_loading = true;
 }
 
 // Take over what the other copy changed. Returns how much of it was used.
@@ -181,13 +235,30 @@ int Coop::apply(const byte *p, int len) {
 	bool inventory = false;
 	int n = _vm->_numGlobalObjects;
 
-	while (len - used >= kCoopRecord) {
+	// (While a game is being loaded, the rest has to wait: it comes after.)
+	while (!_loading && len - used >= kCoopRecord) {
 		byte type = p[0];
 		byte extra = p[1];
 		int index = READ_LE_UINT16(p + 2);
 		uint32 value = READ_LE_UINT32(p + 4);
-		p += kCoopRecord;
-		used += kCoopRecord;
+		uint32 more = (type == kCoopGame || type == kCoopCarried) ? value : 0;
+		if ((uint32)(len - used - kCoopRecord) < more)
+			break;
+		const byte *data = p + kCoopRecord;
+		p += kCoopRecord + more;
+		used += kCoopRecord + more;
+
+		if (type == kCoopKid) {
+			_peerKid = (int)value;
+			continue;
+		}
+		if (type == kCoopGame) {
+			if (!_host)
+				takeOver(data, more);
+			continue;
+		}
+		if (!_together)
+			continue;
 
 		switch (type) {
 		case kCoopVar:
@@ -227,19 +298,23 @@ int Coop::apply(const byte *p, int len) {
 			}
 			break;
 		case kCoopOwner:
-			if (index > 0 && index < n && _vm->_objectOwnerTable[index] != (byte)value) {
-				bool have = inInventory(index);
-				if (extra && !have) {
+		case kCoopCarried:
+			if (index > 0 && index < n) {
+				bool have = inventorySlot(index) >= 0;
+				if (type == kCoopCarried && !have) {
 					// It went into somebody's pocket over there.
-					_vm->addObjectToInventory(index, extra);
+					int slot = _vm->getInventorySlot();
+					_vm->_inventory[slot] = index;
+					byte *dst = _vm->_res->createResource(rtInventory, slot, more);
+					memcpy(dst, data, more);
 					if (_log)
-						debug(0, "Coop: object %d (from room %d) arrives, owner %d", index, extra, (int)value);
-				} else if (!extra && have) {
+						debug(0, "Coop: object %d arrives, owner %d", index, extra);
+				} else if (type == kCoopOwner && have) {
 					// It left the inventory over there.
 					_vm->clearOwnerOf(index);
 				}
-				_vm->_objectOwnerTable[index] = (byte)value;
-				_seenOwner[index] = (byte)value;
+				_vm->_objectOwnerTable[index] = extra;
+				_seenOwner[index] = extra;
 				inventory = true;
 				if (_vm->getObjectIndex(index) != -1)
 					redraw = true;
@@ -261,18 +336,18 @@ int Coop::apply(const byte *p, int len) {
 }
 
 void Coop::receive() {
-	byte buf[4096];
+	byte buf[16384];
 	int n;
-	while ((n = coopNetRecv(buf, sizeof(buf))) > 0) {
-		for (int i = 0; i < n; i++)
-			_in.push_back(buf[i]);
-	}
+	while ((n = coopNetRecv(buf, sizeof(buf))) > 0)
+		_in.push_back(Common::Array<byte>(buf, n));
 	if (_in.size() >= kCoopRecord) {
-		int used = apply(&_in[0], _in.size());
-		Common::Array<byte> rest;
-		for (uint i = used; i < _in.size(); i++)
-			rest.push_back(_in[i]);
-		_in = rest;
+		uint used = apply(&_in[0], _in.size());
+		if (used) {
+			Common::Array<byte> rest;
+			if (used < _in.size())
+				rest = Common::Array<byte>(&_in[used], _in.size() - used);
+			_in = rest;
+		}
 	}
 }
 
@@ -284,47 +359,61 @@ void Coop::stayWithKid() {
 		return;
 	if (_vm->vm.cutSceneStackPointer != 0 || _vm->_userPut <= 0)
 		return;
-	int verb = kCoopFirstKidVerb + _kid - 1;
-	int slot = _vm->getVerbSlot(verb, 0);
-	if (slot == 0 || _vm->_verbs[slot].curmode != 1)
+	if (!portraitShown(_kid))
 		return;
 	debug(0, "Coop: back to actor %d", _kid);
-	_vm->runInputScript(kVerbClickArea, verb, 1);
+	_vm->runInputScript(kVerbClickArea, kCoopFirstKidVerb + _kid - 1, 1);
 }
 
 void Coop::tick() {
 	if (coopNetPoll()) {
 		debug(0, "Coop: the other copy is here");
 		_linked = true;
+		_together = false;
+		_loading = false;
+		_peerKid = 0;
 		_in.clear();
 		_out.clear();
-		snapshot();
-		sendAll();
+		put(kCoopKid, 0, _kid);
 	}
 	if (_linked && !coopNetConnected()) {
 		debug(0, "Coop: the other copy is gone");
 		_linked = false;
+		_together = false;
+		_loading = false;
 	}
 	if (_linked) {
+		if (_loading && _vm->_saveLoadFlag == 0) {
+			// The game that was handed over is ours now.
+			_loading = false;
+			snapshot();
+			_together = true;
+			debug(0, "Coop: playing together");
+		}
 		receive();
-		sendChanges();
+		if (_host && !_together && canHandOver())
+			handOver();
+		else if (_together && !_loading)
+			sendChanges();
 		if (!_out.empty()) {
 			coopNetSend(&_out[0], _out.size());
 			_out.clear();
 		}
 	}
-	stayWithKid();
+	// Until the game has been handed over, the other copy has nothing to do.
+	if (_host || _together)
+		stayWithKid();
 	if (_log || _test)
 		selfTest();
 }
 
 // SCUMMVM_COOP_LOG: say now and then where this copy is. SCUMMVM_COOP_TEST=n:
-// a while after the copies met, hand the n-th thing our kid carries to the
-// next kid, as the Chron-O-John would.
+// a while after the copies started playing together, hand the n-th thing our
+// kid carries to the other kid, as the Chron-O-John would.
 void Coop::selfTest() {
 	_ticks++;
-	if (_linked)
-		_linkedTicks++;
+	if (_together && !_loading)
+		_togetherTicks++;
 	if (_log && _ticks % 75 == 0) {
 		int count[4] = { 0, 0, 0, 0 };
 		for (int i = 0; i < _vm->_numInventory; i++) {
@@ -332,15 +421,14 @@ void Coop::selfTest() {
 			if (obj && _vm->getOwner(obj) >= 1 && _vm->getOwner(obj) <= 3)
 				count[_vm->getOwner(obj)]++;
 		}
-		debug(0, "Coop: kid %d tick %d room %d ego %d cutscene %d input %d linked %d carried %d/%d/%d", _kid, _ticks, _vm->_currentRoom,
-			_vm->VAR(_vm->VAR_EGO), _vm->vm.cutSceneStackPointer, _vm->_userPut, _linked, count[1], count[2], count[3]);
+		debug(0, "Coop: kid %d tick %d room %d ego %d cutscene %d input %d together %d carried %d/%d/%d", _kid, _ticks, _vm->_currentRoom,
+			_vm->VAR(_vm->VAR_EGO), _vm->vm.cutSceneStackPointer, _vm->_userPut, _together, count[1], count[2], count[3]);
 	}
-	if (_test > 0 && _linkedTicks == 150) {
+	if (_test > 0 && _togetherTicks == 150) {
 		int obj = _vm->findInventory(_kid, _test);
-		int to = _kid == 3 ? 1 : 3;
-		if (obj) {
-			debug(0, "Coop: test: object %d goes from actor %d to actor %d", obj, _kid, to);
-			_vm->setOwnerOf(obj, to);
+		if (obj && _peerKid) {
+			debug(0, "Coop: test: object %d goes from actor %d to actor %d", obj, _kid, _peerKid);
+			_vm->setOwnerOf(obj, _peerKid);
 		} else {
 			debug(0, "Coop: test: actor %d carries nothing to hand over", _kid);
 		}
