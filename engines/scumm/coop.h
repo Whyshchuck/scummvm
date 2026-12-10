@@ -60,6 +60,8 @@ public:
 	/** The copies read the mice and the keyboard themselves. */
 	bool ownsInput() const { return _split; }
 	bool injecting() const { return _injecting; }
+	/** The engine has just loaded a saved game. */
+	void gameLoaded();
 	/** A click on a verb that must not get through: the other player's kid. */
 	bool blocksVerb(int clickArea, int verb) const;
 
@@ -87,10 +89,13 @@ private:
 	// Split screen: where our window is, which mouse is ours, who types.
 	void updateLayout();
 	void key(int vk, bool down);
-	void saveGame();
-	void loadGame();
 	/** The host is loading a saved game, to hand it over when it is there. */
 	bool _reloading;
+	/** The game's own menu is open (it is the host's, and it is for both). */
+	bool _menu;
+	/** The host has its menu open: this copy waits. */
+	bool _paused;
+	void flush();
 	bool _split;
 	bool _injecting;
 	int _layout;

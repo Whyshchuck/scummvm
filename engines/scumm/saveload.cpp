@@ -26,6 +26,7 @@
 #include "common/system.h"
 #include "common/translation.h"
 
+#include "scumm/coop.h"
 #include "scumm/actor.h"
 #include "scumm/charset.h"
 #include "scumm/imuse_digi/dimuse_engine.h"
@@ -973,6 +974,9 @@ bool ScummEngine::loadState(int slot, bool compat, Common::String &filename) {
 	_sound->pauseSounds(false);
 
 	_sound->restoreAfterLoad();
+
+	if (_coop)
+		_coop->gameLoaded();
 
 	return true;
 }

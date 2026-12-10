@@ -182,7 +182,7 @@ static void coopPaint(HWND hwnd) {
 	SelectObject(dc, small);
 	SetTextColor(dc, RGB(110, 105, 125));
 	RECT keys = { 0, client.bottom - line * 3 / 2, client.right, client.bottom };
-	DrawTextW(dc, L"F2  save        F3  load        F10  quit", -1, &keys, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
+	DrawTextW(dc, L"F5  menu        F10  quit", -1, &keys, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
 
 	SelectObject(dc, old);
 	DeleteObject(font);

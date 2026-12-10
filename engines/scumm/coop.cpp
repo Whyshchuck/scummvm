@@ -58,8 +58,8 @@ enum {
 	kCoopTyping = 'F',  // this copy has the keyboard now
 	kCoopQuit = 'Q',
 	kCoopView = 'W',    // value: what the window shows now (from the host)
-	kCoopAskSave = 's', // to the host: save the game
-	kCoopAskLoad = 'l', // to the host: load the saved game
+	kCoopAskMenu = 'm', // to the host: open the game's menu
+	kCoopPause = 'P',   // value: the host's menu is open (1) or shut again (0)
 	kCoopRecord = 8
 };
 
@@ -116,7 +116,7 @@ Coop *Coop::create(ScummEngine *vm) {
 
 Coop::Coop(ScummEngine *vm, bool host, int kid) : _vm(vm), _host(host), _kid(kid), _peerKid(0), _linked(false), _together(false),
 		_loading(false), _johnChanged(false), _split(false), _injecting(false), _layout(kCoopLayoutNone), _view(kCoopViewHost), _mouseX(160), _mouseY(100),
-		_mouse(0), _peerMouse(0), _lastClicker(0), _keyboard(host), _shift(false), _lastKid(kid), _reloading(false), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
+		_mouse(0), _peerMouse(0), _lastClicker(0), _keyboard(host), _shift(false), _lastKid(kid), _reloading(false), _menu(false), _paused(false), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
 	_vars = kCoopDottVars;
 	_numVars = ARRAYSIZE(kCoopDottVars);
 	_bits = kCoopDottBits;
@@ -353,12 +353,15 @@ int Coop::apply(const byte *p, int len) {
 			_keyboard = false;
 			continue;
 		}
-		if (type == kCoopAskSave) {
-			saveGame();
+		if (type == kCoopAskMenu) {
+			if (_host && !_menu) {
+				key(0x74, true);
+				key(0x74, false);
+			}
 			continue;
 		}
-		if (type == kCoopAskLoad) {
-			loadGame();
+		if (type == kCoopPause) {
+			_paused = value != 0;
 			continue;
 		}
 		if (type == kCoopView) {
@@ -577,7 +580,7 @@ bool Coop::blocksVerb(int clickArea, int verb) const {
 // other copy shows itself where it is told to.
 void Coop::updateLayout() {
 	if (_host) {
-		int view = _together ? kCoopViewSplit : kCoopViewHost;
+		int view = (_together && !_menu) ? kCoopViewSplit : kCoopViewHost;
 		if (view != _view) {
 			_view = view;
 			put(kCoopView, 0, _view);
@@ -629,20 +632,10 @@ void Coop::key(int vk, bool down) {
 		default: return;
 		}
 	}
-	// (The launcher's own menu needs the system's pointer: leave it shut.)
-	if (code == Common::KEYCODE_F5)
-		return;
-	// F2 saves the game and F3 loads it again. There is one saved game, the
-	// host's first slot; whichever copy is asked, the host does it.
-	if (code == Common::KEYCODE_F2 || code == Common::KEYCODE_F3) {
-		if (!down)
-			return;
-		if (!_host)
-			put(code == Common::KEYCODE_F2 ? kCoopAskSave : kCoopAskLoad, 0, 0);
-		else if (code == Common::KEYCODE_F2)
-			saveGame();
-		else
-			loadGame();
+	// F5 is the game's own menu. There is one, the host's, for both players.
+	if (code == Common::KEYCODE_F5 && !_host) {
+		if (down)
+			put(kCoopAskMenu, 0, 0);
 		return;
 	}
 	Common::Event ev;
@@ -653,27 +646,18 @@ void Coop::key(int vk, bool down) {
 	_injecting = false;
 }
 
-void Coop::saveGame() {
-	if (!_host || _reloading || _vm->_saveLoadFlag != 0 || _vm->vm.cutSceneStackPointer != 0 || _vm->_currentRoom == 0)
-		return;
-	debug(0, "Coop: saving");
-	_vm->requestSave(1, "Two players");
+// A saved game was loaded here. On the host that is the players' doing
+// (from the menu, or when the game was started): the other copy has to get
+// it, as it did the first time.
+void Coop::gameLoaded() {
+	if (_host)
+		_reloading = true;
 }
 
-// The host loads its saved game and then hands it over, as it did the first
-// time; the other copy goes on from there with its own kid.
-void Coop::loadGame() {
-	if (!_host || _reloading || _vm->_saveLoadFlag != 0)
-		return;
-	Common::InSaveFile *f = _vm->_saveFileMan->openForLoading(_vm->makeSavegameName(1, false));
-	if (!f) {
-		debug(0, "Coop: there is no saved game");
-		return;
-	}
-	delete f;
-	debug(0, "Coop: loading");
-	_vm->requestLoad(1);
-	_reloading = true;
+void Coop::flush() {
+	if (_linked && !_out.empty())
+		coopNetSend(&_out[0], _out.size());
+	_out.clear();
 }
 
 // Read the mice and the keyboard: ours moves our pointer, the rest is the
@@ -681,7 +665,15 @@ void Coop::loadGame() {
 void Coop::pollInput() {
 	if (!_split)
 		return;
+	if (_host && _vm->_mainMenuIsActive != _menu) {
+		// The menu takes the whole window, and the other copy waits.
+		_menu = _vm->_mainMenuIsActive;
+		put(kCoopPause, 0, _menu ? 1 : 0);
+	}
 	updateLayout();
+	// (While the menu is open the engine does not take its turns.)
+	if (_menu)
+		flush();
 	bool active = coopWinActive();
 	coopWinPark(active);
 	CoopRaw raw[128];
@@ -703,12 +695,22 @@ void Coop::pollInput() {
 				Engine::quitGame();
 				return;
 			}
-			if (_keyboard)
+			if (_paused)
+				continue;
+			if (r.key == 0x74 && _host) { // F5 is for the host whoever types
+				if (!_menu)
+					key(r.key, r.keyDown);
+				continue;
+			}
+			if (_keyboard || _menu)
 				key(r.key, r.keyDown);
 			continue;
 		}
 		uint32 device = (uint32)r.device;
-		if (_together) {
+		if (_paused)
+			continue;
+		// (In the menu any mouse will do.)
+		if (_together && !_menu) {
 			// The first mouse to click that is not the other copy's is ours.
 			if (!_mouse && r.button == 1 && device != _peerMouse) {
 				_mouse = device;
@@ -787,9 +789,17 @@ void Coop::tick() {
 			}
 		}
 		receive();
+		if (_paused) {
+			// The host has the menu open: stand still until it is shut.
+			PauseToken pause = _vm->pauseEngine();
+			while (_paused && coopNetConnected() && !_vm->shouldQuit()) {
+				_vm->waitForTimer(1);
+				receive();
+			}
+			_paused = false;
+		}
 		if (_reloading && _vm->_saveLoadFlag == 0) {
 			_reloading = false;
-			_out.clear();
 			if (_peerKid)
 				handOver();
 		}
@@ -801,10 +811,7 @@ void Coop::tick() {
 			handOver();
 		else if (_together && !_loading && !_reloading)
 			sendChanges();
-		if (!_out.empty()) {
-			coopNetSend(&_out[0], _out.size());
-			_out.clear();
-		}
+		flush();
 	}
 	// Until the game has been handed over, the other copy has nothing to do.
 	if (_host || _together)
