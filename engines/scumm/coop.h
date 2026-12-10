@@ -87,6 +87,10 @@ private:
 	// Split screen: where our window is, which mouse is ours, who types.
 	void updateLayout();
 	void key(int vk, bool down);
+	void saveGame();
+	void loadGame();
+	/** The host is loading a saved game, to hand it over when it is there. */
+	bool _reloading;
 	bool _split;
 	bool _injecting;
 	int _layout;

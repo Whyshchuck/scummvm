@@ -57,6 +57,8 @@ enum {
 	kCoopMouse = 'M',   // value: the mouse this copy listens to
 	kCoopTyping = 'F',  // this copy has the keyboard now
 	kCoopQuit = 'Q',
+	kCoopAskSave = 's', // to the host: save the game
+	kCoopAskLoad = 'l', // to the host: load the saved game
 	kCoopRecord = 8
 };
 
@@ -107,7 +109,7 @@ Coop *Coop::create(ScummEngine *vm) {
 
 Coop::Coop(ScummEngine *vm, bool host, int kid) : _vm(vm), _host(host), _kid(kid), _peerKid(0), _linked(false), _together(false),
 		_loading(false), _johnChanged(false), _split(false), _injecting(false), _layout(kCoopLayoutNone), _mouseX(160), _mouseY(100),
-		_mouse(0), _peerMouse(0), _lastClicker(0), _keyboard(host), _shift(false), _lastKid(kid), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
+		_mouse(0), _peerMouse(0), _lastClicker(0), _keyboard(host), _shift(false), _lastKid(kid), _reloading(false), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
 	_vars = kCoopDottVars;
 	_numVars = ARRAYSIZE(kCoopDottVars);
 	_bits = kCoopDottBits;
@@ -344,6 +346,14 @@ int Coop::apply(const byte *p, int len) {
 			_keyboard = false;
 			continue;
 		}
+		if (type == kCoopAskSave) {
+			saveGame();
+			continue;
+		}
+		if (type == kCoopAskLoad) {
+			loadGame();
+			continue;
+		}
 		if (type == kCoopQuit) {
 			coopWinPark(false);
 			Engine::quitGame();
@@ -553,7 +563,7 @@ bool Coop::blocksVerb(int clickArea, int verb) const {
 // Where our window should be: the host has the whole screen until the other
 // copy joins in, then each has a half.
 void Coop::updateLayout() {
-	int want = _host ? (_together ? kCoopLayoutLeft : kCoopLayoutWhole) : ((_together && !_loading) ? kCoopLayoutRight : kCoopLayoutHidden);
+	int want = _host ? (_together ? kCoopLayoutLeft : kCoopLayoutWhole) : (_together ? kCoopLayoutRight : kCoopLayoutHidden);
 	if (want != _layout && coopWinLayout(want))
 		_layout = want;
 }
@@ -592,13 +602,17 @@ void Coop::key(int vk, bool down) {
 	// (The launcher's own menu needs the system's pointer: leave it shut.)
 	if (code == Common::KEYCODE_F5)
 		return;
-	// F2 saves the game, in the host's first slot: started with that slot,
-	// the host hands it over again.
-	if (code == Common::KEYCODE_F2) {
-		if (down && _host && _vm->_saveLoadFlag == 0 && _vm->vm.cutSceneStackPointer == 0) {
-			debug(0, "Coop: saving");
-			_vm->requestSave(1, "Two players");
-		}
+	// F2 saves the game and F3 loads it again. There is one saved game, the
+	// host's first slot; whichever copy is asked, the host does it.
+	if (code == Common::KEYCODE_F2 || code == Common::KEYCODE_F3) {
+		if (!down)
+			return;
+		if (!_host)
+			put(code == Common::KEYCODE_F2 ? kCoopAskSave : kCoopAskLoad, 0, 0);
+		else if (code == Common::KEYCODE_F2)
+			saveGame();
+		else
+			loadGame();
 		return;
 	}
 	Common::Event ev;
@@ -607,6 +621,29 @@ void Coop::key(int vk, bool down) {
 	_injecting = true;
 	_vm->parseEvent(ev);
 	_injecting = false;
+}
+
+void Coop::saveGame() {
+	if (!_host || _reloading || _vm->_saveLoadFlag != 0 || _vm->vm.cutSceneStackPointer != 0 || _vm->_currentRoom == 0)
+		return;
+	debug(0, "Coop: saving");
+	_vm->requestSave(1, "Two players");
+}
+
+// The host loads its saved game and then hands it over, as it did the first
+// time; the other copy goes on from there with its own kid.
+void Coop::loadGame() {
+	if (!_host || _reloading || _vm->_saveLoadFlag != 0)
+		return;
+	Common::InSaveFile *f = _vm->_saveFileMan->openForLoading(_vm->makeSavegameName(1, false));
+	if (!f) {
+		debug(0, "Coop: there is no saved game");
+		return;
+	}
+	delete f;
+	debug(0, "Coop: loading");
+	_vm->requestLoad(1);
+	_reloading = true;
 }
 
 // Read the mice and the keyboard: ours moves our pointer, the rest is the
@@ -714,13 +751,19 @@ void Coop::tick() {
 			}
 		}
 		receive();
+		if (_reloading && _vm->_saveLoadFlag == 0) {
+			_reloading = false;
+			_out.clear();
+			if (_peerKid)
+				handOver();
+		}
 		if (_johnChanged && !_loading && _vm->vm.cutSceneStackPointer == 0) {
 			_johnChanged = false;
 			chronOJohnChanged();
 		}
-		if (_host && !_together && canHandOver())
+		if (_host && !_together && !_reloading && canHandOver())
 			handOver();
-		else if (_together && !_loading)
+		else if (_together && !_loading && !_reloading)
 			sendChanges();
 		if (!_out.empty()) {
 			coopNetSend(&_out[0], _out.size());
