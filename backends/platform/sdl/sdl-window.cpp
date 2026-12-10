@@ -254,6 +254,10 @@ bool SdlWindow::hasMouseFocus() const {
 }
 
 bool SdlWindow::warpMouseInWindow(int x, int y) {
+	// Two copies of a game in split screen (see engines/scumm/coop.h) each
+	// draw a pointer of their own; the system's one is not theirs to move.
+	if (SDL_getenv("SCUMMVM_COOP_SPLIT"))
+		return false;
 	if (hasMouseFocus()) {
 #if SDL_VERSION_ATLEAST(2, 0, 0)
 		if (_window) {

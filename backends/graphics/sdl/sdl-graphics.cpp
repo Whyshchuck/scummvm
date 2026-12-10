@@ -264,6 +264,9 @@ bool SdlGraphicsManager::lockMouse(bool lock) {
 }
 
 bool SdlGraphicsManager::notifyMousePosition(Common::Point &mouse) {
+	// ... and where the system's pointer is says nothing about theirs.
+	if (SDL_getenv("SCUMMVM_COOP_SPLIT"))
+		return false;
 	bool showCursor = false;
 	// Currently on macOS we need to scale the events for HiDPI screen, but on
 	// Windows we do not. We can find out if we need to do it by querying the

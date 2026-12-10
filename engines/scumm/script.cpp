@@ -23,6 +23,7 @@
 #include "common/util.h"
 #include "common/system.h"
 
+#include "scumm/coop.h"
 #include "scumm/actor.h"
 #include "scumm/object.h"
 #include "scumm/resource.h"
@@ -1443,6 +1444,9 @@ void ScummEngine_v2::runInputScript(int clickArea, int val, int mode) {
 void ScummEngine::runInputScript(int clickArea, int val, int mode) {
 	int args[NUM_SCRIPT_LOCAL];
 	int verbScript;
+
+	if (_coop && _coop->blocksVerb(clickArea, val))
+		return;
 
 	verbScript = VAR(VAR_VERB_SCRIPT);
 

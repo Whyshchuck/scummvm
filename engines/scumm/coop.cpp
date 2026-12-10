@@ -20,15 +20,20 @@
  */
 
 #include "common/debug.h"
+#include "common/events.h"
 #include "common/file.h"
 #include "common/memstream.h"
 #include "common/savefile.h"
+#include "common/system.h"
 #include "common/textconsole.h"
+
+#include "audio/mixer.h"
 
 #include "scumm/actor.h"
 #include "scumm/coop.h"
 #include "scumm/coop_dott.h"
 #include "scumm/coop_net.h"
+#include "scumm/coop_win.h"
 #include "scumm/gfx.h"
 #include "scumm/object.h"
 #include "scumm/resource.h"
@@ -49,6 +54,9 @@ enum {
 	kCoopOwner = 'O',   // byte: the owner; the object is in no inventory
 	kCoopCarried = 'I', // byte: the owner; followed by the inventory object
 	kCoopName = 'N',    // followed by the object's new name
+	kCoopMouse = 'M',   // value: the mouse this copy listens to
+	kCoopTyping = 'F',  // this copy has the keyboard now
+	kCoopQuit = 'Q',
 	kCoopRecord = 8
 };
 
@@ -98,7 +106,8 @@ Coop *Coop::create(ScummEngine *vm) {
 }
 
 Coop::Coop(ScummEngine *vm, bool host, int kid) : _vm(vm), _host(host), _kid(kid), _peerKid(0), _linked(false), _together(false),
-		_loading(false), _johnChanged(false), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
+		_loading(false), _johnChanged(false), _split(false), _injecting(false), _layout(kCoopLayoutNone), _mouseX(160), _mouseY(100),
+		_mouse(0), _peerMouse(0), _lastClicker(0), _keyboard(host), _shift(false), _lastKid(kid), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
 	_vars = kCoopDottVars;
 	_numVars = ARRAYSIZE(kCoopDottVars);
 	_bits = kCoopDottBits;
@@ -106,6 +115,16 @@ Coop::Coop(ScummEngine *vm, bool host, int kid) : _vm(vm), _host(host), _kid(kid
 	_log = coopNetSetting("SCUMMVM_COOP_LOG") != nullptr;
 	const char *test = coopNetSetting("SCUMMVM_COOP_TEST");
 	_test = test ? atoi(test) : 0;
+	_split = coopNetSetting("SCUMMVM_COOP_SPLIT") != nullptr && coopWinStart();
+	if (_split && !_host) {
+		// Until the game is handed over, this copy is neither seen nor heard.
+		_vm->_mixer->muteSoundType(Audio::Mixer::kPlainSoundType, true);
+		_vm->_mixer->muteSoundType(Audio::Mixer::kSFXSoundType, true);
+		_vm->_mixer->muteSoundType(Audio::Mixer::kSpeechSoundType, true);
+	}
+	// (One copy's music is enough.)
+	if (_split && !_host)
+		_vm->_mixer->muteSoundType(Audio::Mixer::kMusicSoundType, true);
 }
 
 bool Coop::bit(int i) const {
@@ -272,6 +291,10 @@ void Coop::handOver() {
 		_out.push_back(data[i]);
 	snapshot();
 	_together = true;
+	// Whoever played until now keeps their mouse.
+	_mouse = _lastClicker;
+	if (_mouse)
+		put(kCoopMouse, 0, _mouse);
 }
 
 void Coop::takeOver(const byte *data, uint32 size) {
@@ -311,6 +334,19 @@ int Coop::apply(const byte *p, int len) {
 
 		if (type == kCoopKid) {
 			_peerKid = (int)value;
+			continue;
+		}
+		if (type == kCoopMouse) {
+			_peerMouse = value;
+			continue;
+		}
+		if (type == kCoopTyping) {
+			_keyboard = false;
+			continue;
+		}
+		if (type == kCoopQuit) {
+			coopWinPark(false);
+			Engine::quitGame();
 			continue;
 		}
 		if (type == kCoopGame) {
@@ -477,18 +513,174 @@ void Coop::screenshot() {
 	f.close();
 }
 
-// Whatever the story or the player did, this copy plays one kid. When
-// another one has been given control and ours can be switched to (the game
-// shows their portrait), press that portrait.
+// Each copy plays a kid of its own. The player may switch to the kid nobody
+// plays, but never to the other player's. When the story gives control to
+// that one, or both players picked the same, go back as soon as the game
+// shows the portrait to press.
 void Coop::stayWithKid() {
-	if (_vm->VAR(_vm->VAR_EGO) == _kid)
-		return;
+	int ego = _vm->VAR(_vm->VAR_EGO);
 	if (_vm->vm.cutSceneStackPointer != 0 || _vm->_userPut <= 0)
 		return;
-	if (!portraitShown(_kid))
+	bool taken = _together && ego == _peerKid && (_kid != _peerKid || !_host);
+	if (ego >= 1 && ego <= 3 && ego != _kid && !taken && (_together || ego == _kid)) {
+		// The player took the kid that was free.
+		_lastKid = _kid;
+		_kid = ego;
+		put(kCoopKid, 0, _kid);
+		debug(0, "Coop: now playing actor %d", _kid);
 		return;
-	debug(0, "Coop: back to actor %d", _kid);
-	_vm->runInputScript(kVerbClickArea, kCoopFirstKidVerb + _kid - 1, 1);
+	}
+	if (ego == _kid && !taken)
+		return;
+	int back = (_kid != _peerKid) ? _kid : _lastKid;
+	if (back == ego || back == _peerKid || !portraitShown(back))
+		return;
+	debug(0, "Coop: back to actor %d", back);
+	_kid = back;
+	put(kCoopKid, 0, _kid);
+	_vm->runInputScript(kVerbClickArea, kCoopFirstKidVerb + back - 1, 1);
+}
+
+// The portrait of the other player's kid switches to nobody. (With something
+// to give in hand it still sends that to them.)
+bool Coop::blocksVerb(int clickArea, int verb) const {
+	if (!_together || clickArea != kVerbClickArea || verb != kCoopFirstKidVerb + _peerKid - 1)
+		return false;
+	bool giving = _vm->_scummVars[139] == 4 && _vm->_scummVars[142] != 0;
+	return !giving;
+}
+
+// Where our window should be: the host has the whole screen until the other
+// copy joins in, then each has a half.
+void Coop::updateLayout() {
+	int want = _host ? (_together ? kCoopLayoutLeft : kCoopLayoutWhole) : ((_together && !_loading) ? kCoopLayoutRight : kCoopLayoutHidden);
+	if (want != _layout && coopWinLayout(want))
+		_layout = want;
+}
+
+void Coop::key(int vk, bool down) {
+	if (vk == 0x10 || vk == 0xA0 || vk == 0xA1) {
+		_shift = down;
+		return;
+	}
+	Common::KeyCode code = Common::KEYCODE_INVALID;
+	uint16 ascii = 0;
+	if (vk >= 'A' && vk <= 'Z') {
+		code = (Common::KeyCode)(Common::KEYCODE_a + (vk - 'A'));
+		ascii = (_shift ? 'A' : 'a') + (vk - 'A');
+	} else if (vk >= '0' && vk <= '9') {
+		code = (Common::KeyCode)(Common::KEYCODE_0 + (vk - '0'));
+		ascii = vk;
+	} else if (vk >= 0x70 && vk <= 0x78) { // F1 - F9
+		code = (Common::KeyCode)(Common::KEYCODE_F1 + (vk - 0x70));
+		ascii = Common::ASCII_F1 + (vk - 0x70);
+	} else {
+		switch (vk) {
+		case 0x1B: code = Common::KEYCODE_ESCAPE; ascii = 27; break;
+		case 0x0D: code = Common::KEYCODE_RETURN; ascii = 13; break;
+		case 0x20: code = Common::KEYCODE_SPACE; ascii = 32; break;
+		case 0x08: code = Common::KEYCODE_BACKSPACE; ascii = 8; break;
+		case 0xBE: code = Common::KEYCODE_PERIOD; ascii = '.'; break;
+		case 0xBC: code = Common::KEYCODE_COMMA; ascii = ','; break;
+		case 0x25: code = Common::KEYCODE_LEFT; break;
+		case 0x26: code = Common::KEYCODE_UP; break;
+		case 0x27: code = Common::KEYCODE_RIGHT; break;
+		case 0x28: code = Common::KEYCODE_DOWN; break;
+		default: return;
+		}
+	}
+	// (The launcher's own menu needs the system's pointer: leave it shut.)
+	if (code == Common::KEYCODE_F5)
+		return;
+	// F2 saves the game, in the host's first slot: started with that slot,
+	// the host hands it over again.
+	if (code == Common::KEYCODE_F2) {
+		if (down && _host && _vm->_saveLoadFlag == 0 && _vm->vm.cutSceneStackPointer == 0) {
+			debug(0, "Coop: saving");
+			_vm->requestSave(1, "Two players");
+		}
+		return;
+	}
+	Common::Event ev;
+	ev.type = down ? Common::EVENT_KEYDOWN : Common::EVENT_KEYUP;
+	ev.kbd = Common::KeyState(code, ascii, _shift ? Common::KBD_SHIFT : 0);
+	_injecting = true;
+	_vm->parseEvent(ev);
+	_injecting = false;
+}
+
+// Read the mice and the keyboard: ours moves our pointer, the rest is the
+// other copy's business.
+void Coop::pollInput() {
+	if (!_split)
+		return;
+	updateLayout();
+	bool active = coopWinActive();
+	coopWinPark(active);
+	CoopRaw raw[128];
+	int n = coopWinPoll(raw, 128);
+	bool seen = _host || (_together && !_loading);
+	if (!active || !seen)
+		return;
+
+	bool moved = false;
+	float scale = 320.0f / coopWinGameWidth();
+	for (int i = 0; i < n; i++) {
+		const CoopRaw &r = raw[i];
+		if (r.key) {
+			if (r.key == 0x79 && r.keyDown) { // F10: both copies leave
+				put(kCoopQuit, 0, 0);
+				if (!_out.empty())
+					coopNetSend(&_out[0], _out.size());
+				coopWinPark(false);
+				Engine::quitGame();
+				return;
+			}
+			if (_keyboard)
+				key(r.key, r.keyDown);
+			continue;
+		}
+		uint32 device = (uint32)r.device;
+		if (_together) {
+			// The first mouse to click that is not the other copy's is ours.
+			if (!_mouse && r.button == 1 && device != _peerMouse) {
+				_mouse = device;
+				put(kCoopMouse, 0, _mouse);
+			}
+			if (device != _mouse)
+				continue;
+		}
+		if (r.dx || r.dy) {
+			_mouseX = CLIP<float>(_mouseX + r.dx * scale, 0, _vm->_screenWidth - 1);
+			_mouseY = CLIP<float>(_mouseY + r.dy * scale, 0, _vm->_screenHeight - 1);
+			moved = true;
+		}
+		if (r.button) {
+			if (moved) {
+				_vm->_system->warpMouse((int)_mouseX, (int)_mouseY);
+				moved = false;
+			}
+			static const Common::EventType types[5] = { Common::EVENT_INVALID, Common::EVENT_LBUTTONDOWN, Common::EVENT_LBUTTONUP,
+				Common::EVENT_RBUTTONDOWN, Common::EVENT_RBUTTONUP };
+			Common::Event ev;
+			ev.type = types[r.button];
+			ev.mouse.x = (int)_mouseX;
+			ev.mouse.y = (int)_mouseY;
+			_injecting = true;
+			_vm->parseEvent(ev);
+			_injecting = false;
+			if (r.button == 1) {
+				_lastClicker = device;
+				// Whoever clicked last has the keyboard.
+				if (!_keyboard && _together) {
+					_keyboard = true;
+					put(kCoopTyping, 0, 0);
+				}
+			}
+		}
+	}
+	if (moved)
+		_vm->_system->warpMouse((int)_mouseX, (int)_mouseY);
 }
 
 void Coop::tick() {
@@ -515,6 +707,11 @@ void Coop::tick() {
 			snapshot();
 			_together = true;
 			debug(0, "Coop: playing together");
+			if (_split) {
+				_vm->_mixer->muteSoundType(Audio::Mixer::kPlainSoundType, false);
+				_vm->_mixer->muteSoundType(Audio::Mixer::kSFXSoundType, false);
+				_vm->_mixer->muteSoundType(Audio::Mixer::kSpeechSoundType, false);
+			}
 		}
 		receive();
 		if (_johnChanged && !_loading && _vm->vm.cutSceneStackPointer == 0) {

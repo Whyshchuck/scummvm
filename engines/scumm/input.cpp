@@ -27,6 +27,7 @@
 
 #include "backends/keymapper/keymapper.h"
 
+#include "scumm/coop.h"
 #include "scumm/debugger.h"
 #include "scumm/dialogs.h"
 #include "scumm/insane/insane.h"
@@ -107,6 +108,24 @@ void ScummEngine_v80he::parseEvent(Common::Event event) {
 #endif
 
 void ScummEngine::parseEvent(Common::Event event) {
+	// In split screen the copies read the mice and the keyboard themselves
+	// (to tell two mice apart); what the system reports is for nobody.
+	if (_coop && _coop->ownsInput() && !_coop->injecting()) {
+		switch (event.type) {
+		case Common::EVENT_KEYDOWN:
+		case Common::EVENT_KEYUP:
+		case Common::EVENT_LBUTTONDOWN:
+		case Common::EVENT_LBUTTONUP:
+		case Common::EVENT_RBUTTONDOWN:
+		case Common::EVENT_RBUTTONUP:
+		case Common::EVENT_WHEELUP:
+		case Common::EVENT_WHEELDOWN:
+			return;
+		default:
+			break;
+		}
+	}
+
 	// Handle Macintosh events before scaling the mouse coordinates.
 	//
 	// TODO: Don't allow menu while message banner is active. Don't allow
@@ -348,6 +367,9 @@ void ScummEngine::endTextInput() {
 
 void ScummEngine::parseEvents() {
 	Common::Event event;
+
+	if (_coop)
+		_coop->pollInput();
 
 	while (_eventMan->pollEvent(event)) {
 		parseEvent(event);

@@ -13,6 +13,7 @@ MODULE_OBJS := \
 	charset-fontdata.o \
 	coop.o \
 	coop_net.o \
+	coop_win.o \
 	costume.o \
 	cursor.o \
 	debugger.o \

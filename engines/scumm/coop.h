@@ -55,6 +55,14 @@ public:
 	/** Once per turn of the engine, before any script runs. */
 	void tick();
 
+	/** Before the engine looks at what the player did. */
+	void pollInput();
+	/** The copies read the mice and the keyboard themselves. */
+	bool ownsInput() const { return _split; }
+	bool injecting() const { return _injecting; }
+	/** A click on a verb that must not get through: the other player's kid. */
+	bool blocksVerb(int clickArea, int verb) const;
+
 private:
 	Coop(ScummEngine *vm, bool host, int kid);
 
@@ -75,6 +83,19 @@ private:
 	void setName(int obj, const Common::String &name);
 	Common::String nameOf(int slot) const;
 	void screenshot();
+
+	// Split screen: where our window is, which mouse is ours, who types.
+	void updateLayout();
+	void key(int vk, bool down);
+	bool _split;
+	bool _injecting;
+	int _layout;
+	float _mouseX, _mouseY;
+	uint32 _mouse, _peerMouse, _lastClicker;
+	bool _keyboard;
+	bool _shift;
+	/** The kid we played before the one we play now. */
+	int _lastKid;
 
 	void put(byte type, uint16 index, uint32 value, byte extra = 0);
 	void putOwner(int obj);
