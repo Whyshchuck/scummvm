@@ -61,8 +61,14 @@ public:
 	/** The copies read the mice and the keyboard themselves. */
 	bool ownsInput() const { return _split; }
 	bool injecting() const { return _injecting; }
+	/** The game put its state aside for the length of a scene. */
+	void stateKeptAside();
 	/** The engine has just loaded a saved game. */
 	void gameLoaded();
+	/** The scene is going to show this actor, who is the other player's. */
+	bool sceneElsewhere(int actor) const;
+	/** This actor is to say a line in such a scene: it is said over there. */
+	bool talkElsewhere(int actor, const byte *line);
 	/** A click on a verb that must not get through: the other player's kid. */
 	bool blocksVerb(int clickArea, int verb) const;
 
@@ -100,6 +106,11 @@ private:
 	int fakeInput(CoopRaw *raw);
 	bool _active;
 	int _fakeTicks;
+	void playScene();
+	int _scene, _sceneWait;
+	int _holding;
+	int _sceneX, _sceneY, _sceneRoom, _sceneFacing;
+	Common::String _sceneLine;
 	/** Our music is the one that is heard. */
 	bool _music;
 	int _room;

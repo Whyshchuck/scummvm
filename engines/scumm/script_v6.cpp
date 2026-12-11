@@ -23,6 +23,7 @@
 #include "common/system.h"
 
 #include "scumm/actor.h"
+#include "scumm/coop.h"
 #include "scumm/charset.h"
 #include "scumm/file.h"
 #include "scumm/he/intern_he.h"
@@ -1190,8 +1191,12 @@ void ScummEngine_v6::o6_panCameraTo() {
 void ScummEngine_v6::o6_actorFollowCamera() {
 	if (_game.version >= 7)
 		setCameraFollows(derefActor(pop(), "actorFollowCamera"));
-	else
-		actorFollowCamera(pop());
+	else {
+		int act = pop();
+		if (_coop && _coop->sceneElsewhere(act))
+			return;
+		actorFollowCamera(act);
+	}
 }
 
 void ScummEngine_v6::o6_setCameraAt() {
@@ -2585,6 +2590,11 @@ void ScummEngine_v6::o6_talkActor() {
 	}
 
 	_actorToPrintStrFor = pop();
+
+	if (_coop && _coop->talkElsewhere(_actorToPrintStrFor, _scriptPointer)) {
+		_scriptPointer += resStrLen(_scriptPointer) + 1;
+		return;
+	}
 
 	// WORKAROUND for bug #3803: "DOTT: Bernard impersonating LaVerne"
 	// Original script did not check for VAR_EGO == 2 before executing

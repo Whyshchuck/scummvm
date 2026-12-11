@@ -62,6 +62,7 @@ enum {
 	kCoopView = 'W',    // value: what the window shows now (from the host)
 	kCoopAskMenu = 'm', // to the host: open the game's menu
 	kCoopMusic = 'U',   // this copy's music is the one to hear now
+	kCoopScene = 'G',   // our kid finds what was sent; followed by what they say
 	kCoopPause = 'P',   // value: the host's menu is open (1) or shut again (0)
 	kCoopRecord = 8
 };
@@ -119,7 +120,7 @@ Coop *Coop::create(ScummEngine *vm) {
 
 Coop::Coop(ScummEngine *vm, bool host, int kid) : _vm(vm), _host(host), _kid(kid), _peerKid(0), _linked(false), _together(false),
 		_loading(false), _johnChanged(false), _split(false), _injecting(false), _layout(kCoopLayoutNone), _view(kCoopViewHost), _mouseX(160), _mouseY(100),
-		_mouse(0), _peerMouse(0), _lastClicker(0), _keyboard(host), _shift(false), _lastKid(kid), _reloading(false), _menu(false), _paused(false), _active(false), _fakeTicks(0), _music(host), _room(0), _settling(0), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
+		_mouse(0), _peerMouse(0), _lastClicker(0), _keyboard(host), _shift(false), _lastKid(kid), _reloading(false), _menu(false), _paused(false), _active(false), _fakeTicks(0), _scene(0), _sceneWait(0), _holding(0), _sceneX(0), _sceneY(0), _sceneRoom(0), _sceneFacing(0), _music(host), _room(0), _settling(0), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
 	_vars = kCoopDottVars;
 	_numVars = ARRAYSIZE(kCoopDottVars);
 	_bits = kCoopDottBits;
@@ -329,12 +330,12 @@ int Coop::apply(const byte *p, int len) {
 	int n = _vm->_numGlobalObjects;
 
 	// (While a game is being loaded, the rest has to wait: it comes after.)
-	while (!_loading && len - used >= kCoopRecord) {
+	while (!_loading && !_holding && len - used >= kCoopRecord) {
 		byte type = p[0];
 		byte extra = p[1];
 		int index = READ_LE_UINT16(p + 2);
 		uint32 value = READ_LE_UINT32(p + 4);
-		uint32 more = (type == kCoopGame || type == kCoopCarried || type == kCoopName) ? value : 0;
+		uint32 more = (type == kCoopGame || type == kCoopCarried || type == kCoopName || type == kCoopScene) ? value : 0;
 		if ((uint32)(len - used - kCoopRecord) < more)
 			break;
 		const byte *data = p + kCoopRecord;
@@ -367,6 +368,11 @@ int Coop::apply(const byte *p, int len) {
 		}
 		if (type == kCoopMusic) {
 			_music = false;
+			continue;
+		}
+		if (type == kCoopScene) {
+			_sceneLine = Common::String((const char *)data, more);
+			_scene = 1;
 			continue;
 		}
 		if (type == kCoopPause) {
@@ -547,6 +553,83 @@ void Coop::screenshot() {
 	f.close();
 }
 
+// The first time a thing is sent to another kid, the game shows the sender
+// flushing it and then the other kid finding it. When the other kid is the
+// other player's, that half of the scene belongs on their half of the
+// screen: this copy leaves it out and tells the other copy to play it.
+static const int kCoopSendScript = 112;
+
+bool Coop::sceneElsewhere(int actor) const {
+	return _together && actor == _peerKid && _vm->currentScriptSlotIs(kCoopSendScript);
+}
+
+bool Coop::talkElsewhere(int actor, const byte *line) {
+	if (!sceneElsewhere(actor))
+		return false;
+	uint32 size = _vm->resStrLen(line);
+	put(kCoopScene, actor, size);
+	for (uint32 i = 0; i < size; i++)
+		_out.push_back(line[i]);
+	debug(0, "Coop: actor %d finds it on the other half", actor);
+	return true;
+}
+
+// Our kid finds what the other player sent: at the Chron-O-John, as the game
+// has it.
+void Coop::playScene() {
+	static const struct { int x, y, room; } where[4] = { { 0, 0, 0 }, { 249, 139, 29 }, { 223, 129, 57 }, { 354, 112, 11 } };
+	if (_loading || _kid < 1 || _kid > 3) {
+		_scene = 0;
+		return;
+	}
+	Actor *a = _vm->derefActor(_kid, "Coop::playScene");
+	switch (_scene) {
+	case 1:
+		// (When the player is free.)
+		if (_vm->vm.cutSceneStackPointer != 0 || _vm->_userPut <= 0 || _vm->VAR(_vm->VAR_EGO) != _kid || _vm->VAR(_vm->VAR_HAVE_MSG))
+			return;
+		debug(0, "Coop: actor %d finds what was sent", _kid);
+		_vm->_sentenceNum = 0;
+		a->stopActorMoving();
+		// (Afterwards they are back where they were, as in the game.)
+		_sceneX = a->getPos().x;
+		_sceneY = a->getPos().y;
+		_sceneRoom = a->getRoom();
+		_sceneFacing = a->getFacing();
+		a->putActor(where[_kid].x, where[_kid].y, where[_kid].room);
+		a->animateActor(251);
+		_vm->actorFollowCamera(_kid);
+		_sceneWait = 3;
+		_scene = 2;
+		break;
+	case 2:
+		if (--_sceneWait > 0)
+			return;
+		_vm->_actorToPrintStrFor = _kid;
+		_vm->_string[0].loadDefault();
+		_vm->actorTalk((const byte *)_sceneLine.c_str());
+		_sceneWait = 3;
+		_scene = 3;
+		break;
+	case 3:
+		if (--_sceneWait > 0 || _vm->VAR(_vm->VAR_HAVE_MSG))
+			return;
+		a->animateActor(9);
+		_sceneWait = 10;
+		_scene = 4;
+		break;
+	default:
+		if (--_sceneWait > 0)
+			return;
+		a->animateActor(3);
+		a->putActor(_sceneX, _sceneY, _sceneRoom);
+		a->setDirection(_sceneFacing);
+		_vm->actorFollowCamera(_kid);
+		_scene = 0;
+		break;
+	}
+}
+
 // Each copy plays a kid of its own. The player may switch to the kid nobody
 // plays, but never to the other player's. When the story gives control to
 // that one, or both players picked the same, go back as soon as the game
@@ -662,8 +745,20 @@ void Coop::key(int vk, bool down) {
 // (from the menu, or when the game was started): the other copy has to get
 // it, as it did the first time.
 void Coop::gameLoaded() {
+	// (The game itself keeps its state aside for the length of some scenes
+	// and takes it back afterwards: that is nobody's saved game.)
+	if (_vm->_saveTemporaryState) {
+		_holding = 0;
+		return;
+	}
 	if (_host)
 		_reloading = true;
+}
+
+// The game put its state aside, to take it back after a scene. What the
+// other copy changes meanwhile would be lost with that: it has to wait.
+void Coop::stateKeptAside() {
+	_holding = 900;
 }
 
 void Coop::flush() {
@@ -743,6 +838,9 @@ void Coop::pollInput() {
 				}
 			}
 			if (!_mouse || device != _mouse)
+				continue;
+			// (Nothing to click while our kid is shown finding something.)
+			if (_scene > 1 && r.button)
 				continue;
 		}
 		if (r.dx || r.dy) {
@@ -876,6 +974,10 @@ void Coop::tick() {
 			sendChanges();
 		flush();
 	}
+	if (_holding > 0)
+		_holding--;
+	if (_scene)
+		playScene();
 	// One music at a time: that of whoever went somewhere else last.
 	if (_settling > 0)
 		_settling--;

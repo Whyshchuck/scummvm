@@ -3474,6 +3474,8 @@ void ScummEngine::scummLoop_handleSaveLoad() {
 
 		if (_saveLoadFlag == 1) {
 			success = saveState(_saveLoadSlot, _saveTemporaryState, filename);
+			if (success && _saveTemporaryState && _coop)
+				_coop->stateKeptAside();
 			if (!success) {
 				errMsg = _("Failed to save game to file:\n\n%s");
 				if (isUsingOriginalGUI() && VAR_GAME_LOADED != 0xFF && _game.version <= 7)
