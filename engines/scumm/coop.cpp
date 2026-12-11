@@ -120,7 +120,7 @@ Coop *Coop::create(ScummEngine *vm) {
 
 Coop::Coop(ScummEngine *vm, bool host, int kid) : _vm(vm), _host(host), _kid(kid), _peerKid(0), _linked(false), _together(false),
 		_loading(false), _johnChanged(false), _split(false), _injecting(false), _layout(kCoopLayoutNone), _view(kCoopViewHost), _mouseX(160), _mouseY(100),
-		_mouse(0), _peerMouse(0), _lastClicker(0), _keyboard(host), _shift(false), _lastKid(kid), _reloading(false), _menu(false), _paused(false), _active(false), _fakeTicks(0), _scene(0), _sceneWait(0), _holding(0), _sceneX(0), _sceneY(0), _sceneRoom(0), _sceneFacing(0), _music(host), _room(0), _settling(0), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
+		_mouse(0), _peerMouse(0), _lastClicker(0), _keyboard(host), _shift(false), _lastKid(kid), _reloading(false), _menu(false), _paused(false), _active(false), _fakeTicks(0), _finale(false), _solo(false), _pauseSent(false), _scene(0), _sceneWait(0), _holding(0), _sceneX(0), _sceneY(0), _sceneRoom(0), _sceneFacing(0), _music(host), _room(0), _settling(0), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
 	_vars = kCoopDottVars;
 	_numVars = ARRAYSIZE(kCoopDottVars);
 	_bits = kCoopDottBits;
@@ -301,6 +301,7 @@ void Coop::handOver() {
 		_out.push_back(data[i]);
 	snapshot();
 	_together = true;
+	_solo = false;
 	// Whoever played until now keeps their mouse.
 	_mouse = _lastClicker;
 	if (_mouse)
@@ -367,7 +368,8 @@ int Coop::apply(const byte *p, int len) {
 			continue;
 		}
 		if (type == kCoopMusic) {
-			_music = false;
+			if (!_finale)
+				_music = false;
 			continue;
 		}
 		if (type == kCoopScene) {
@@ -390,8 +392,17 @@ int Coop::apply(const byte *p, int len) {
 			continue;
 		}
 		if (type == kCoopGame) {
-			if (!_host)
+			// (To the host it comes when the end of the game began over
+			// there: the host goes on with it, alone.)
+			if (!_host || extra) {
 				takeOver(data, more);
+				_paused = false;
+			}
+			if (_host && extra) {
+				_finale = true;
+				_music = true;
+				debug(0, "Coop: the end of the game began over there; it goes on here");
+			}
 			continue;
 		}
 		if (!_together)
@@ -559,6 +570,11 @@ void Coop::screenshot() {
 // screen: this copy leaves it out and tells the other copy to play it.
 static const int kCoopSendScript = 112;
 
+// The end of the game: this script takes the portraits away and the three
+// kids go on as one. From there it is one game on one screen again, as it
+// was before the kids were parted: the host's.
+static const int kCoopFinaleScript = 30;
+
 bool Coop::sceneElsewhere(int actor) const {
 	return _together && actor == _peerKid && _vm->currentScriptSlotIs(kCoopSendScript);
 }
@@ -636,7 +652,7 @@ void Coop::playScene() {
 // shows the portrait to press.
 void Coop::stayWithKid() {
 	int ego = _vm->VAR(_vm->VAR_EGO);
-	if (_vm->vm.cutSceneStackPointer != 0 || _vm->_userPut <= 0)
+	if (_finale || _vm->vm.cutSceneStackPointer != 0 || _vm->_userPut <= 0)
 		return;
 	bool taken = _together && ego == _peerKid && (_kid != _peerKid || !_host);
 	if (ego >= 1 && ego <= 3 && ego != _kid && !taken && (_together || ego == _kid)) {
@@ -661,7 +677,7 @@ void Coop::stayWithKid() {
 // The portrait of the other player's kid switches to nobody. (With something
 // to give in hand it still sends that to them.)
 bool Coop::blocksVerb(int clickArea, int verb) const {
-	if (!_together || clickArea != kVerbClickArea || verb != kCoopFirstKidVerb + _peerKid - 1)
+	if (!_together || _finale || clickArea != kVerbClickArea || verb != kCoopFirstKidVerb + _peerKid - 1)
 		return false;
 	bool giving = _vm->_scummVars[139] == 4 && _vm->_scummVars[142] != 0;
 	return !giving;
@@ -672,7 +688,7 @@ bool Coop::blocksVerb(int clickArea, int verb) const {
 // other copy shows itself where it is told to.
 void Coop::updateLayout() {
 	if (_host) {
-		int view = (_together && !_menu) ? kCoopViewSplit : kCoopViewHost;
+		int view = (_together && !_menu && !_finale) ? kCoopViewSplit : kCoopViewHost;
 		if (view != _view) {
 			_view = view;
 			put(kCoopView, 0, _view);
@@ -744,6 +760,18 @@ void Coop::key(int vk, bool down) {
 // A saved game was loaded here. On the host that is the players' doing
 // (from the menu, or when the game was started): the other copy has to get
 // it, as it did the first time.
+// The other copy stands still while the host has its menu open, plays the
+// end of the game, or has loaded a game that is not handed over yet.
+void Coop::updatePause() {
+	if (!_host)
+		return;
+	bool pause = _menu || _finale || _solo;
+	if (pause != _pauseSent) {
+		_pauseSent = pause;
+		put(kCoopPause, 0, pause ? 1 : 0);
+	}
+}
+
 void Coop::gameLoaded() {
 	// (The game itself keeps its state aside for the length of some scenes
 	// and takes it back afterwards: that is nobody's saved game.)
@@ -751,8 +779,13 @@ void Coop::gameLoaded() {
 		_holding = 0;
 		return;
 	}
-	if (_host)
+	// (Nor is the game the other copy gave us.)
+	if (_loading)
+		return;
+	if (_host) {
 		_reloading = true;
+		_finale = false;
+	}
 }
 
 // The game put its state aside, to take it back after a scene. What the
@@ -772,11 +805,10 @@ void Coop::flush() {
 void Coop::pollInput() {
 	if (!_split)
 		return;
-	if (_host && _vm->_mainMenuIsActive != _menu) {
-		// The menu takes the whole window, and the other copy waits.
+	// The menu takes the whole window, and the other copy waits.
+	if (_host)
 		_menu = _vm->_mainMenuIsActive;
-		put(kCoopPause, 0, _menu ? 1 : 0);
-	}
+	updatePause();
 	updateLayout();
 	// (While the menu is open the engine does not take its turns.)
 	if (_menu)
@@ -815,15 +847,15 @@ void Coop::pollInput() {
 					key(r.key, r.keyDown);
 				continue;
 			}
-			if (_keyboard || _menu)
+			if (_keyboard || _menu || _finale)
 				key(r.key, r.keyDown);
 			continue;
 		}
 		uint32 device = (uint32)r.device;
 		if (_paused)
 			continue;
-		// (In the menu any mouse will do.)
-		if (_together && !_menu) {
+		// (In the menu any mouse will do, and when there is one game again.)
+		if (_together && !_menu && !_finale) {
 			// The first mouse to click is the host's, the next one the other
 			// copy's. (Both copies hear every mouse: one has to decide.)
 			if (_host && r.button == 1) {
@@ -903,7 +935,7 @@ int Coop::fakeInput(CoopRaw *raw) {
 		_room = -1; // as if we had walked into another room
 	} else if (t == 520 && _host) {
 		_room = -1;
-	} else if (t == 600 || t == 601) {
+	} else if ((t == 600 || t == 601) && !_test) {
 		raw[n].device = 5;
 		raw[n].key = 0x74;
 		raw[n++].keyDown = (t == 600);
@@ -960,17 +992,41 @@ void Coop::tick() {
 			_paused = false;
 		}
 		if (_reloading && _vm->_saveLoadFlag == 0) {
+			// It is handed over as the first time: when the other kid
+			// can be played. (A game saved near the end never is.)
 			_reloading = false;
-			if (_peerKid)
-				handOver();
+			_solo = _together;
+			_together = false;
 		}
+		if (_together && !_finale && !_loading && _vm->isScriptRunning(kCoopFinaleScript) && !_vm->getVerbSlot(kCoopFirstKidVerb, 0)
+				&& !_vm->getVerbSlot(kCoopFirstKidVerb + 1, 0) && !_vm->getVerbSlot(kCoopFirstKidVerb + 2, 0)) {
+			_finale = true;
+			if (_host) {
+				_music = true;
+				debug(0, "Coop: the end of the game: one screen from here");
+			} else {
+				// It began here: the host takes it from us and we are done.
+				Common::MemoryWriteStreamDynamic game(DisposeAfterUse::YES);
+				if (_vm->saveState(&game)) {
+					uint32 size = (uint32)game.size();
+					debug(0, "Coop: the end of the game: giving it to the host (%u bytes)", size);
+					put(kCoopGame, 0, size, 1);
+					const byte *data = game.getData();
+					for (uint32 i = 0; i < size; i++)
+						_out.push_back(data[i]);
+					flush();
+					_paused = true;
+				}
+			}
+		}
+		updatePause();
 		if (_johnChanged && !_loading && _vm->vm.cutSceneStackPointer == 0) {
 			_johnChanged = false;
 			chronOJohnChanged();
 		}
 		if (_host && !_together && !_reloading && canHandOver())
 			handOver();
-		else if (_together && !_loading && !_reloading)
+		else if (_together && !_loading && !_reloading && !_finale)
 			sendChanges();
 		flush();
 	}
@@ -982,7 +1038,7 @@ void Coop::tick() {
 	if (_settling > 0)
 		_settling--;
 	if (_together && !_loading && _vm->_currentRoom != _room) {
-		if (_room != 0 && !_music && !_settling) {
+		if (_room != 0 && !_music && !_settling && !_finale) {
 			_music = true;
 			put(kCoopMusic, 0, 0);
 			flush();
@@ -1023,6 +1079,13 @@ void Coop::selfTest() {
 		debug(0, "Coop: portraits shown: %d %d %d", portraitShown(1), portraitShown(2), portraitShown(3));
 	}
 	int john = kCoopJohns[_kid == 1 ? 0 : (_kid == 3 ? 1 : 2)].object;
+	if (_test == kCoopFinaleScript) {
+		if (_togetherTicks == 150) {
+			debug(0, "Coop: test: the end of the game starts here");
+			_vm->runScript(kCoopFinaleScript, 0, 0, nullptr);
+		}
+		return;
+	}
 	if (_test == 7) {
 		// Put the first thing we carry into the Chron-O-John.
 		const char *atText = coopNetSetting("SCUMMVM_COOP_TEST_AT");

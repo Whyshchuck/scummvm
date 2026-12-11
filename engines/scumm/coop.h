@@ -107,6 +107,12 @@ private:
 	bool _active;
 	int _fakeTicks;
 	void playScene();
+	void updatePause();
+	/** The kids are one: the game goes on in the host alone. */
+	bool _finale;
+	/** The host loaded a game it has not handed over yet. */
+	bool _solo;
+	bool _pauseSent;
 	int _scene, _sceneWait;
 	int _holding;
 	int _sceneX, _sceneY, _sceneRoom, _sceneFacing;
