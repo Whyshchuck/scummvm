@@ -19,6 +19,7 @@
  *
  */
 
+#include "common/config-manager.h"
 #include "common/debug.h"
 #include "common/events.h"
 #include "common/file.h"
@@ -35,6 +36,7 @@
 #include "scumm/coop_net.h"
 #include "scumm/coop_win.h"
 #include "scumm/gfx.h"
+#include "scumm/music.h"
 #include "scumm/object.h"
 #include "scumm/resource.h"
 #include "scumm/scumm.h"
@@ -59,6 +61,7 @@ enum {
 	kCoopQuit = 'Q',
 	kCoopView = 'W',    // value: what the window shows now (from the host)
 	kCoopAskMenu = 'm', // to the host: open the game's menu
+	kCoopMusic = 'U',   // this copy's music is the one to hear now
 	kCoopPause = 'P',   // value: the host's menu is open (1) or shut again (0)
 	kCoopRecord = 8
 };
@@ -116,7 +119,7 @@ Coop *Coop::create(ScummEngine *vm) {
 
 Coop::Coop(ScummEngine *vm, bool host, int kid) : _vm(vm), _host(host), _kid(kid), _peerKid(0), _linked(false), _together(false),
 		_loading(false), _johnChanged(false), _split(false), _injecting(false), _layout(kCoopLayoutNone), _view(kCoopViewHost), _mouseX(160), _mouseY(100),
-		_mouse(0), _peerMouse(0), _lastClicker(0), _keyboard(host), _shift(false), _lastKid(kid), _reloading(false), _menu(false), _paused(false), _active(false), _fakeTicks(0), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
+		_mouse(0), _peerMouse(0), _lastClicker(0), _keyboard(host), _shift(false), _lastKid(kid), _reloading(false), _menu(false), _paused(false), _active(false), _fakeTicks(0), _music(host), _room(0), _settling(0), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
 	_vars = kCoopDottVars;
 	_numVars = ARRAYSIZE(kCoopDottVars);
 	_bits = kCoopDottBits;
@@ -131,9 +134,6 @@ Coop::Coop(ScummEngine *vm, bool host, int kid) : _vm(vm), _host(host), _kid(kid
 		_vm->_mixer->muteSoundType(Audio::Mixer::kSFXSoundType, true);
 		_vm->_mixer->muteSoundType(Audio::Mixer::kSpeechSoundType, true);
 	}
-	// (One copy's music is enough.)
-	if (_split && !_host)
-		_vm->_mixer->muteSoundType(Audio::Mixer::kMusicSoundType, true);
 }
 
 bool Coop::bit(int i) const {
@@ -363,6 +363,10 @@ int Coop::apply(const byte *p, int len) {
 				key(0x74, true);
 				key(0x74, false);
 			}
+			continue;
+		}
+		if (type == kCoopMusic) {
+			_music = false;
 			continue;
 		}
 		if (type == kCoopPause) {
@@ -783,8 +787,8 @@ int Coop::fakeInput(CoopRaw *raw) {
 	int t = _fakeTicks++;
 	memset(raw, 0, 2 * sizeof(CoopRaw));
 	if (t % 100 == 0)
-		debug(0, "Coop: test %d: pointer %d,%d engine %d,%d mouse %u/%u menu %d paused %d paints %ld", t, (int)_mouseX, (int)_mouseY,
-			_vm->_mouse.x, _vm->_mouse.y, _mouse, _peerMouse, _menu, _paused, coopWinPaints());
+		debug(0, "Coop: test %d: pointer %d,%d engine %d,%d mouse %u/%u menu %d paused %d music %d paints %ld", t, (int)_mouseX, (int)_mouseY,
+			_vm->_mouse.x, _vm->_mouse.y, _mouse, _peerMouse, _menu, _paused, _music, coopWinPaints());
 	if (t == 100 || t == 101) {
 		raw[n].device = 111;
 		raw[n++].button = (t == 100) ? 1 : 2;
@@ -797,6 +801,10 @@ int Coop::fakeInput(CoopRaw *raw) {
 	} else if (t >= 400 && t < 440) {
 		raw[n].device = 222;
 		raw[n++].dy = 9;
+	} else if (t == 450 && !_host) {
+		_room = -1; // as if we had walked into another room
+	} else if (t == 520 && _host) {
+		_room = -1;
 	} else if (t == 600 || t == 601) {
 		raw[n].device = 5;
 		raw[n].key = 0x74;
@@ -835,6 +843,8 @@ void Coop::tick() {
 			snapshot();
 			_together = true;
 			debug(0, "Coop: playing together");
+			// (The game that was loaded takes a moment to find its room.)
+			_settling = 60;
 			if (_split) {
 				_vm->_mixer->muteSoundType(Audio::Mixer::kPlainSoundType, false);
 				_vm->_mixer->muteSoundType(Audio::Mixer::kSFXSoundType, false);
@@ -866,6 +876,20 @@ void Coop::tick() {
 			sendChanges();
 		flush();
 	}
+	// One music at a time: that of whoever went somewhere else last.
+	if (_settling > 0)
+		_settling--;
+	if (_together && !_loading && _vm->_currentRoom != _room) {
+		if (_room != 0 && !_music && !_settling) {
+			_music = true;
+			put(kCoopMusic, 0, 0);
+			flush();
+			debug(0, "Coop: our music now (room %d)", _vm->_currentRoom);
+		}
+		_room = _vm->_currentRoom;
+	}
+	if (_vm->_musicEngine)
+		_vm->_musicEngine->setMusicVolume(_music ? ConfMan.getInt("music_volume") : 0);
 	// Until the game has been handed over, the other copy has nothing to do.
 	if (_host || _together)
 		stayWithKid();

@@ -100,6 +100,10 @@ private:
 	int fakeInput(CoopRaw *raw);
 	bool _active;
 	int _fakeTicks;
+	/** Our music is the one that is heard. */
+	bool _music;
+	int _room;
+	int _settling;
 	bool _split;
 	bool _injecting;
 	int _layout;
