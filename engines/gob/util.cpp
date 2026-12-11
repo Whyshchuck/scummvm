@@ -421,6 +421,14 @@ void Util::waitMouseRelease(char drawMouse) {
 	int16 mouseX;
 	int16 mouseY;
 
+	// (With two players the game does not stand still while one of them
+	// holds a button down: the click counts as soon as it is seen.)
+	if (_vm->_twoMice && _vm->_twoMice->active()) {
+		_vm->_twoMice->clickSeen();
+		_mouseButtons = kMouseButtonsNone;
+		return;
+	}
+
 	_vm->_game->checkKeys(&mouseX, &mouseY, &buttons, drawMouse);
 	while (buttons != 0) {
 		if (drawMouse != 0)

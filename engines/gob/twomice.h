@@ -72,6 +72,8 @@ public:
 	void afterScreen();
 
 	void paused(bool pause);
+	// The game has taken the click; the button may stay down as long as it likes.
+	void clickSeen() { _buttons = kMouseButtonsNone; }
 	// The game is asking the players what to do next.
 	void atHotspots(bool there) { _atHotspots = there; }
 
