@@ -116,7 +116,7 @@ Coop *Coop::create(ScummEngine *vm) {
 
 Coop::Coop(ScummEngine *vm, bool host, int kid) : _vm(vm), _host(host), _kid(kid), _peerKid(0), _linked(false), _together(false),
 		_loading(false), _johnChanged(false), _split(false), _injecting(false), _layout(kCoopLayoutNone), _view(kCoopViewHost), _mouseX(160), _mouseY(100),
-		_mouse(0), _peerMouse(0), _lastClicker(0), _keyboard(host), _shift(false), _lastKid(kid), _reloading(false), _menu(false), _paused(false), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
+		_mouse(0), _peerMouse(0), _lastClicker(0), _keyboard(host), _shift(false), _lastKid(kid), _reloading(false), _menu(false), _paused(false), _active(false), _fakeTicks(0), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
 	_vars = kCoopDottVars;
 	_numVars = ARRAYSIZE(kCoopDottVars);
 	_bits = kCoopDottBits;
@@ -346,7 +346,12 @@ int Coop::apply(const byte *p, int len) {
 			continue;
 		}
 		if (type == kCoopMouse) {
-			_peerMouse = value;
+			// (The host says which mouse is whose.)
+			if (extra)
+				_mouse = value;
+			else
+				_peerMouse = value;
+			debug(0, "Coop: mouse %u is %s", value, extra ? "ours" : "theirs");
 			continue;
 		}
 		if (type == kCoopTyping) {
@@ -590,15 +595,18 @@ void Coop::updateLayout() {
 		static const char *const names[4] = { "", "Bernard", "Laverne", "Hoagie" };
 		const char *ask = "click with your mouse";
 		coopWinDecor(_view == kCoopViewSplit, names[_kid & 3], names[_peerKid & 3],
-			(_together && !_mouse) ? ask : "", (_together && !_peerMouse) ? ask : "");
+			(_together && !_mouse) ? ask : "", (_together && _mouse && !_peerMouse) ? ask : "");
 	}
 	int want;
 	if (_view == kCoopViewSplit)
 		want = _host ? kCoopLayoutLeft : kCoopLayoutRight;
 	else
 		want = _host ? kCoopLayoutWhole : kCoopLayoutHidden;
-	if (want != _layout && coopWinLayout(want))
+	if ((want != _layout || !coopWinStill()) && coopWinLayout(want)) {
+		if (want != _layout)
+			debug(0, "Coop: view %d", want);
 		_layout = want;
+	}
 }
 
 void Coop::key(int vk, bool down) {
@@ -675,9 +683,15 @@ void Coop::pollInput() {
 	if (_menu)
 		flush();
 	bool active = coopWinActive();
+	if (active != _active) {
+		_active = active;
+		debug(0, "Coop: the window is %s", active ? "in front" : "not in front");
+	}
 	coopWinPark(active);
 	CoopRaw raw[128];
 	int n = coopWinPoll(raw, 128);
+	if (coopWinTest())
+		n = fakeInput(raw);
 	bool seen = _host || (_together && !_loading);
 	if (!active || !seen)
 		return;
@@ -711,12 +725,20 @@ void Coop::pollInput() {
 			continue;
 		// (In the menu any mouse will do.)
 		if (_together && !_menu) {
-			// The first mouse to click that is not the other copy's is ours.
-			if (!_mouse && r.button == 1 && device != _peerMouse) {
-				_mouse = device;
-				put(kCoopMouse, 0, _mouse);
+			// The first mouse to click is the host's, the next one the other
+			// copy's. (Both copies hear every mouse: one has to decide.)
+			if (_host && r.button == 1) {
+				if (!_mouse && device != _peerMouse) {
+					_mouse = device;
+					put(kCoopMouse, 0, _mouse);
+					debug(0, "Coop: mouse %u is ours", _mouse);
+				} else if (!_peerMouse && device != _mouse) {
+					_peerMouse = device;
+					put(kCoopMouse, 0, _peerMouse, 1);
+					debug(0, "Coop: mouse %u is theirs", _peerMouse);
+				}
 			}
-			if (device != _mouse)
+			if (!_mouse || device != _mouse)
 				continue;
 		}
 		if (r.dx || r.dy) {
@@ -750,6 +772,37 @@ void Coop::pollInput() {
 	}
 	if (moved)
 		_vm->_system->warpMouse((int)_mouseX, (int)_mouseY);
+}
+
+// SCUMMVM_COOP_SPLIT=test: two mice and a keyboard that are not there. Both
+// copies hear the same, as they do the real ones.
+int Coop::fakeInput(CoopRaw *raw) {
+	int n = 0;
+	if (!_together || _loading)
+		return 0;
+	int t = _fakeTicks++;
+	memset(raw, 0, 2 * sizeof(CoopRaw));
+	if (t % 100 == 0)
+		debug(0, "Coop: test %d: pointer %d,%d engine %d,%d mouse %u/%u menu %d paused %d paints %ld", t, (int)_mouseX, (int)_mouseY,
+			_vm->_mouse.x, _vm->_mouse.y, _mouse, _peerMouse, _menu, _paused, coopWinPaints());
+	if (t == 100 || t == 101) {
+		raw[n].device = 111;
+		raw[n++].button = (t == 100) ? 1 : 2;
+	} else if (t == 200 || t == 201) {
+		raw[n].device = 222;
+		raw[n++].button = (t == 200) ? 1 : 2;
+	} else if (t >= 300 && t < 340) {
+		raw[n].device = 111;
+		raw[n++].dx = -9;
+	} else if (t >= 400 && t < 440) {
+		raw[n].device = 222;
+		raw[n++].dy = 9;
+	} else if (t == 600 || t == 601) {
+		raw[n].device = 5;
+		raw[n].key = 0x74;
+		raw[n++].keyDown = (t == 600);
+	}
+	return n;
 }
 
 void Coop::tick() {

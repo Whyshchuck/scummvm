@@ -30,6 +30,7 @@
 namespace Scumm {
 
 class ScummEngine;
+struct CoopRaw;
 
 /**
  * Two players, two copies of the game, one world.
@@ -96,6 +97,9 @@ private:
 	/** The host has its menu open: this copy waits. */
 	bool _paused;
 	void flush();
+	int fakeInput(CoopRaw *raw);
+	bool _active;
+	int _fakeTicks;
 	bool _split;
 	bool _injecting;
 	int _layout;

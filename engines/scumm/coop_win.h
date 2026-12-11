@@ -46,6 +46,9 @@ int coopWinPoll(CoopRaw *out, int max);
 bool coopWinLayout(int layout);
 void coopWinDecor(int split, const char *left, const char *right, const char *noteLeft, const char *noteRight);
 bool coopWinActive();
+bool coopWinStill();
+long coopWinPaints();
+bool coopWinTest();
 void coopWinPark(bool on);
 int coopWinGameWidth();
 

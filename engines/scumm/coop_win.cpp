@@ -34,6 +34,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <string.h>
+#include <stdlib.h>
 
 namespace Scumm {
 
@@ -44,7 +45,11 @@ static HWND g_coopWindow = nullptr;
 static bool g_coopParked = false;
 static HWND g_coopScreen = nullptr;
 static bool g_coopInside = false;
-static const wchar_t *const kCoopScreenClass = L"ScummVMCoopScreen";
+static const wchar_t *kCoopScreenClass = L"ScummVMCoopScreen";
+// SCUMMVM_COOP_SPLIT=test: the window is kept out of sight and nobody's
+// mouse or keyboard is touched (for trying things out).
+static bool g_coopTest = false;
+static long g_coopPaints = 0;
 
 static void coopPush(const CoopRaw &ev) {
 	EnterCriticalSection(&g_coopLock);
@@ -145,9 +150,14 @@ static RECT coopPicture(const RECT &client, bool split, int side) {
 
 static void coopPaint(HWND hwnd) {
 	PAINTSTRUCT ps;
-	HDC dc = BeginPaint(hwnd, &ps);
+	HDC screen = BeginPaint(hwnd, &ps);
 	RECT client;
 	GetClientRect(hwnd, &client);
+	g_coopPaints++;
+	// (Drawn aside and shown at once, so that nothing blinks.)
+	HDC dc = CreateCompatibleDC(screen);
+	HBITMAP picture = CreateCompatibleBitmap(screen, client.right, client.bottom);
+	HGDIOBJ oldPicture = SelectObject(dc, picture);
 	FillRect(dc, &client, (HBRUSH)GetStockObject(BLACK_BRUSH));
 	int line = client.bottom / 36;
 	HFONT font = CreateFontW(line, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
@@ -187,6 +197,10 @@ static void coopPaint(HWND hwnd) {
 	SelectObject(dc, old);
 	DeleteObject(font);
 	DeleteObject(small);
+	BitBlt(screen, 0, 0, client.right, client.bottom, dc, 0, 0, SRCCOPY);
+	SelectObject(dc, oldPicture);
+	DeleteObject(picture);
+	DeleteDC(dc);
 	EndPaint(hwnd, &ps);
 }
 
@@ -234,9 +248,15 @@ static DWORD WINAPI coopThread(LPVOID started) {
 		MONITORINFO mi;
 		mi.cbSize = sizeof(mi);
 		GetMonitorInfoW(MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY), &mi);
-		g_coopScreen = CreateWindowExW(0, kCoopScreenClass, L"Day of the Tentacle", WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
-			mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
-			nullptr, nullptr, wc.hInstance, nullptr);
+		if (g_coopTest) {
+			g_coopScreen = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, kCoopScreenClass, L"Day of the Tentacle", WS_POPUP | WS_CLIPCHILDREN,
+				-20000, 0, 1920, 1080, nullptr, nullptr, wc.hInstance, nullptr);
+			ShowWindow(g_coopScreen, SW_SHOWNOACTIVATE);
+		} else {
+			g_coopScreen = CreateWindowExW(0, kCoopScreenClass, L"Day of the Tentacle", WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
+				mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
+				nullptr, nullptr, wc.hInstance, nullptr);
+		}
 	}
 	RAWINPUTDEVICE dev[2];
 	dev[0].usUsagePage = 1;
@@ -245,7 +265,8 @@ static DWORD WINAPI coopThread(LPVOID started) {
 	dev[0].hwndTarget = hwnd;
 	dev[1] = dev[0];
 	dev[1].usUsage = 6; // keyboards
-	RegisterRawInputDevices(dev, 2, sizeof(RAWINPUTDEVICE));
+	if (!g_coopTest)
+		RegisterRawInputDevices(dev, 2, sizeof(RAWINPUTDEVICE));
 	SetEvent((HANDLE)started);
 	MSG msg;
 	while (GetMessageW(&msg, nullptr, 0, 0) > 0)
@@ -255,6 +276,10 @@ static DWORD WINAPI coopThread(LPVOID started) {
 
 bool coopWinStart(bool host) {
 	g_coopIsHost = host;
+	const char *how = getenv("SCUMMVM_COOP_SPLIT");
+	g_coopTest = how && !strcmp(how, "test");
+	if (g_coopTest)
+		kCoopScreenClass = L"ScummVMCoopScreenTest";
 	InitializeCriticalSection(&g_coopLock);
 	HANDLE started = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	HANDLE thread = CreateThread(nullptr, 0, coopThread, started, 0, nullptr);
@@ -320,9 +345,22 @@ bool coopWinLayout(int layout) {
 	GetClientRect(g_coopScreen, &client);
 	RECT r = coopPicture(client, layout != kCoopLayoutWhole, layout == kCoopLayoutRight ? 1 : 0);
 	SetWindowPos(g_coopWindow, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
-	if (g_coopIsHost && layout == kCoopLayoutWhole)
+	if (g_coopIsHost && layout == kCoopLayoutWhole && !g_coopTest)
 		SetForegroundWindow(g_coopScreen);
 	return true;
+}
+
+// The game's window is still where it was put.
+bool coopWinStill() {
+	return g_coopWindow && g_coopScreen && IsWindow(g_coopWindow) && GetParent(g_coopWindow) == g_coopScreen;
+}
+
+long coopWinPaints() {
+	return g_coopPaints;
+}
+
+bool coopWinTest() {
+	return g_coopTest;
 }
 
 // What the window says around the pictures (the host's business).
@@ -330,6 +368,9 @@ void coopWinDecor(int split, const char *left, const char *right, const char *no
 	if (!g_coopScreen)
 		return;
 	wchar_t label[2][48], note[2][64];
+	// (They are compared whole.)
+	memset(label, 0, sizeof(label));
+	memset(note, 0, sizeof(note));
 	MultiByteToWideChar(CP_UTF8, 0, left, -1, label[0], 48);
 	MultiByteToWideChar(CP_UTF8, 0, right, -1, label[1], 48);
 	MultiByteToWideChar(CP_UTF8, 0, noteLeft, -1, note[0], 64);
@@ -343,11 +384,13 @@ void coopWinDecor(int split, const char *left, const char *right, const char *no
 	}
 	LeaveCriticalSection(&g_coopLock);
 	if (!same)
-		InvalidateRect(g_coopScreen, nullptr, TRUE);
+		InvalidateRect(g_coopScreen, nullptr, FALSE);
 }
 
 // One of the copies of the game is what the user is looking at.
 bool coopWinActive() {
+	if (g_coopTest)
+		return true;
 	HWND fg = GetForegroundWindow();
 	if (!fg)
 		return false;
@@ -371,6 +414,8 @@ bool coopWinActive() {
 // Keep the system's pointer in one spot, where the two halves meet, so that
 // it neither shows nor clicks on anything else.
 void coopWinPark(bool on) {
+	if (g_coopTest)
+		return;
 	if (on) {
 		MONITORINFO mi;
 		mi.cbSize = sizeof(mi);
@@ -408,6 +453,9 @@ int coopWinPoll(CoopRaw *, int) { return 0; }
 bool coopWinLayout(int) { return true; }
 void coopWinDecor(int, const char *, const char *, const char *, const char *) {}
 bool coopWinActive() { return false; }
+bool coopWinStill() { return true; }
+long coopWinPaints() { return 0; }
+bool coopWinTest() { return false; }
 void coopWinPark(bool) {}
 int coopWinGameWidth() { return 640; }
 
