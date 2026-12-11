@@ -28,6 +28,7 @@
 #include "common/str.h"
 
 #include "gob/hotspots.h"
+#include "gob/twomice.h"
 #include "gob/global.h"
 #include "gob/draw.h"
 #include "gob/game.h"
@@ -205,6 +206,8 @@ Hotspots::Hotspots(GobEngine *vm) : _vm(vm) {
 	_hotspots = new Hotspot[kHotspotCount];
 
 	_shouldPush = false;
+	_askedIds   = nullptr;
+	_askedCount = 0;
 
 	_currentKey   = 0;
 	_currentIndex = 0;
@@ -781,6 +784,17 @@ bool Hotspots::checkHotspotChanged() {
 	return true;
 }
 
+bool Hotspots::isAsking(uint16 id1, uint16 id2) const {
+	bool found1 = false, found2 = false;
+
+	for (int i = 0; _askedIds && (i < _askedCount); i++) {
+		found1 = found1 || (_askedIds[i] == id1);
+		found2 = found2 || (_askedIds[i] == id2);
+	}
+
+	return found1 && found2;
+}
+
 uint16 Hotspots::check(uint8 handleMouse, int16 delay, uint16 &id, uint16 &index) {
 	if (delay >= -1) {
 		_currentKey   = 0;
@@ -843,8 +857,12 @@ uint16 Hotspots::check(uint8 handleMouse, int16 delay, uint16 &id, uint16 &index
 			_vm->_game->evaluateScroll();
 
 		// Update keyboard and mouse state
+		if (_vm->_twoMice)
+			_vm->_twoMice->atHotspots(true);
 		key = _vm->_game->checkKeys(&_vm->_global->_inter_mouseX,
 				&_vm->_global->_inter_mouseY, &_vm->_game->_mouseButtons, handleMouse);
+		if (_vm->_twoMice)
+			_vm->_twoMice->atHotspots(false);
 
 		if (!handleMouse && (_vm->_game->_mouseButtons != kMouseButtonsNone)) {
 			// We don't want any mouse input but got one => Wait till it went away
@@ -1726,6 +1744,9 @@ void Hotspots::evaluate() {
 	_vm->_game->_forceHandleMouse = 0;
 	_vm->_util->clearKeyBuf();
 
+	_askedIds   = ids;
+	_askedCount = count;
+
 	while ((id == 0) && !_vm->_inter->_terminate && !_vm->shouldQuit()) {
 		uint16 key = 0;
 		if (hasInput) {
@@ -1777,6 +1798,9 @@ void Hotspots::evaluate() {
 		setCurrentHotspot(nullptr, 0);
 		id = 0;
 	}
+
+	_askedIds   = nullptr;
+	_askedCount = 0;
 
 	if ((id & 0xFFF) == inputId)
 		matchInputStrings(inputs);

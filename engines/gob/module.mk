@@ -72,6 +72,8 @@ MODULE_OBJS := \
 	script.o \
 	surface.o \
 	totfile.o \
+	twomice.o \
+	twomice_win.o \
 	util.o \
 	variables.o \
 	video.o \

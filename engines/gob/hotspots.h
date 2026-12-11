@@ -103,6 +103,9 @@ public:
 	/** Return the cursor found in the hotspot to the coordinates. */
 	int16 findCursor(uint16 x, uint16 y) const;
 
+	/** Is the script waiting for a click on either of two hotspots with these ids? */
+	bool isAsking(uint16 id1, uint16 id2) const;
+
 	/** implementation of oPlaytoons_F_1B code*/
 	void createButton();
 
@@ -203,6 +206,10 @@ private:
 	Common::Stack<StackEntry> _stack;
 
 	bool _shouldPush;
+
+	/** The ids of the hotspots the script is waiting on right now. */
+	const uint16 *_askedIds;
+	uint16 _askedCount;
 
 	uint16 _currentKey;
 	uint16 _currentIndex;

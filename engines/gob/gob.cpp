@@ -42,6 +42,7 @@
 #include "gob/global.h"
 #include "gob/hotspots.h"
 #include "gob/util.h"
+#include "gob/twomice.h"
 #include "gob/dataio.h"
 #include "gob/game.h"
 #include "gob/sound/sound.h"
@@ -126,7 +127,7 @@ GobEngine::GobEngine(OSystem *syst) : Engine(syst), _rnd("gob") {
 	_global    = nullptr; _dataIO   = nullptr; _goblin  = nullptr;
 	_vidPlayer = nullptr; _init     = nullptr; _inter   = nullptr;
 	_map       = nullptr; _palAnim  = nullptr; _scenery = nullptr;
-	_draw      = nullptr; _util     = nullptr; _video   = nullptr;
+	_draw      = nullptr; _util     = nullptr; _twoMice = nullptr; _video   = nullptr;
 	_saveLoad  = nullptr; _preGob   = nullptr;
 
 	_pauseStart = 0;
@@ -424,6 +425,9 @@ Common::Error GobEngine::run() {
 }
 
 void GobEngine::pauseEngineIntern(bool pause) {
+	if (_twoMice)
+		_twoMice->paused(pause);
+
 	if (pause) {
 		_pauseStart = _system->getMillis();
 	} else {
@@ -494,6 +498,8 @@ Common::Error GobEngine::initGameParts() {
 
 	_global    = new Global(this);
 	_util      = new Util(this);
+	if ((getGameType() == kGameTypeGob2) && TwoMice::wanted())
+		_twoMice = new TwoMice(this);
 	_dataIO    = new DataIO();
 	_palAnim   = new PalAnim(this);
 	_vidPlayer = new VideoPlayer(this);
@@ -758,6 +764,7 @@ void GobEngine::deinitGameParts() {
 	delete _palAnim;   _palAnim = nullptr;
 	delete _scenery;   _scenery = nullptr;
 	delete _draw;      _draw = nullptr;
+	delete _twoMice;   _twoMice = nullptr;
 	delete _util;      _util = nullptr;
 	delete _video;     _video = nullptr;
 	delete _sound;     _sound = nullptr;

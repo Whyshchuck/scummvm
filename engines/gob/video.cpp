@@ -35,6 +35,7 @@
 
 #include "gob/gob.h"
 #include "gob/video.h"
+#include "gob/twomice.h"
 #include "gob/global.h"
 #include "gob/util.h"
 #include "gob/dataio.h"
@@ -274,7 +275,14 @@ void Video::setSize(Graphics::PixelFormat *trueColorFormat) {
 }
 
 void Video::retrace(bool mouse) {
-	if (mouse)
+	bool twoMice = _vm->_twoMice && _vm->_twoMice->active();
+	if (twoMice) {
+		// (The pointers are drawn here, one for each mouse.)
+		CursorMan.showMouse(false);
+		if (mouse)
+			_vm->_twoMice->setVisible((_vm->_draw->_showCursor & 6) != 0);
+		_vm->_twoMice->beforeScreen();
+	} else if (mouse)
 		CursorMan.showMouse((_vm->_draw->_showCursor & 6) != 0);
 
 	if (_vm->_global->_primarySurfDesc) {
@@ -306,6 +314,8 @@ void Video::retrace(bool mouse) {
 		}
 
 		dirtyRectsClear();
+		if (twoMice)
+			_vm->_twoMice->afterScreen();
 		g_system->updateScreen();
 	}
 

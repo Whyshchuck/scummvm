@@ -40,6 +40,7 @@
 #include "gob/scenery.h"
 #include "gob/inter.h"
 #include "gob/video.h"
+#include "gob/twomice.h"
 
 namespace Gob {
 
@@ -164,6 +165,8 @@ void Draw_v2::animateCursor(int16 cursor) {
 		CursorMan.replaceCursor(_scummvmCursor->getData(),
 				_cursorWidth, _cursorHeight, hotspotX, hotspotY, 0, &_vm->getPixelFormat());
 		CursorMan.disableCursorPalette(true);
+		if (_vm->_twoMice)
+			_vm->_twoMice->setCursor(_scummvmCursor->getData(), _cursorWidth, _cursorHeight, hotspotX, hotspotY);
 
 		if (_frontSurface != _backSurface) {
 			if (!_noInvalidated) {

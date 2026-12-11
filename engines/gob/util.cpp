@@ -32,6 +32,7 @@
 #include "gob/gob.h"
 #include "gob/hotspots.h"
 #include "gob/util.h"
+#include "gob/twomice.h"
 #include "gob/global.h"
 #include "gob/dataio.h"
 #include "gob/draw.h"
@@ -104,7 +105,15 @@ void Util::processInput(bool scroll) {
 	if (_vm->getGameType() != kGameTypeAdibou2 && _vm->getGameType() != kGameTypeAdi4)
 		_vm->_vidPlayer->updateVideos();
 
+	bool twoMice = _vm->_twoMice && _vm->_twoMice->active();
+
 	while (eventMan->pollEvent(event)) {
+		// (With two mice the devices are read directly.)
+		if (twoMice && ((event.type == Common::EVENT_MOUSEMOVE) ||
+		                (event.type == Common::EVENT_LBUTTONDOWN) || (event.type == Common::EVENT_LBUTTONUP) ||
+		                (event.type == Common::EVENT_RBUTTONDOWN) || (event.type == Common::EVENT_RBUTTONUP)))
+			continue;
+
 		switch (event.type) {
 		case Common::EVENT_MOUSEMOVE:
 			hasMove = true;
@@ -144,6 +153,9 @@ void Util::processInput(bool scroll) {
 			break;
 		}
 	}
+
+	if (twoMice && _vm->_twoMice->poll(_mouseButtons, x, y))
+		hasMove = true;
 
 	_vm->_global->_speedFactor = MIN(_fastMode + 1, 3);
 	if (hasMove && scroll) {
@@ -361,6 +373,8 @@ bool Util::keyPressed() {
 
 void Util::getMouseState(int16 *pX, int16 *pY, MouseButtons *pButtons) {
 	Common::Point mouse = g_system->getEventManager()->getMousePos();
+	if (_vm->_twoMice && _vm->_twoMice->active())
+		_vm->_twoMice->getPos(mouse.x, mouse.y);
 	*pX = mouse.x + _vm->_video->_scrollOffsetX - _vm->_video->_screenDeltaX;
 	*pY = mouse.y + _vm->_video->_scrollOffsetY - _vm->_video->_screenDeltaY;
 
@@ -371,7 +385,10 @@ void Util::getMouseState(int16 *pX, int16 *pY, MouseButtons *pButtons) {
 void Util::setMousePos(int16 x, int16 y) {
 	x = CLIP<int>(x + _vm->_video->_screenDeltaX, 0, _vm->_width - 1);
 	y = CLIP<int>(y + _vm->_video->_screenDeltaY, 0, _vm->_height - 1);
-	g_system->warpMouse(x, y);
+	if (_vm->_twoMice && _vm->_twoMice->active())
+		_vm->_twoMice->setPos(x, y);
+	else
+		g_system->warpMouse(x, y);
 
 #ifdef USE_TTS
 	_vm->_game->_hotspots->voiceHotspotTTSText(x, y);

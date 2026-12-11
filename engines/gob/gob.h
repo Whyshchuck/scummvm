@@ -107,6 +107,7 @@ class Mult;
 class PalAnim;
 class Scenery;
 class Util;
+class TwoMice;
 class SaveLoad;
 class PreGob;
 
@@ -212,6 +213,7 @@ public:
 
 	Global *_global;
 	Util *_util;
+	TwoMice *_twoMice;
 	DataIO *_dataIO;
 	Game *_game;
 	Sound *_sound;
