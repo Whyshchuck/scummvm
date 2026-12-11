@@ -65,6 +65,7 @@ enum {
 	kCoopScene = 'G',   // our kid finds what was sent; followed by what they say
 	kCoopPlace = 'A',   // index: a kid; byte: the story put them there; followed by where they are
 	kCoopBusy = 'b',    // value: a scene is going on in this copy (1) or not (0)
+	kCoopPortrait = 'p', // index: a kid whose portrait the game has just shown
 	kCoopPause = 'P',   // value: the host's menu is open (1) or shut again (0)
 	kCoopRecord = 8
 };
@@ -122,7 +123,7 @@ Coop *Coop::create(ScummEngine *vm) {
 
 Coop::Coop(ScummEngine *vm, bool host, int kid) : _vm(vm), _host(host), _kid(kid), _peerKid(0), _linked(false), _together(false),
 		_loading(false), _johnChanged(false), _split(false), _injecting(false), _layout(kCoopLayoutNone), _view(kCoopViewHost), _mouseX(160), _mouseY(100),
-		_mouse(0), _peerMouse(0), _lastClicker(0), _keyboard(host), _shift(false), _lastKid(kid), _reloading(false), _menu(false), _paused(false), _active(false), _fakeTicks(0), _peerBusy(false), _busySent(false), _movedPending(false), _menuRefused(0), _finale(false), _solo(false), _pauseSent(false), _scene(0), _sceneWait(0), _holding(0), _sceneX(0), _sceneY(0), _sceneRoom(0), _sceneFacing(0), _music(host), _room(0), _settling(0), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
+		_mouse(0), _peerMouse(0), _lastClicker(0), _keyboard(host), _shift(false), _lastKid(kid), _reloading(false), _menu(false), _paused(false), _active(false), _fakeTicks(0), _peerBusy(false), _busySent(false), _portraitSent(), _movedPending(false), _menuRefused(0), _finale(false), _solo(false), _pauseSent(false), _scene(0), _sceneWait(0), _holding(0), _sceneX(0), _sceneY(0), _sceneRoom(0), _sceneFacing(0), _music(host), _room(0), _settling(0), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
 	_vars = kCoopDottVars;
 	_numVars = ARRAYSIZE(kCoopDottVars);
 	_bits = kCoopDottBits;
@@ -155,6 +156,34 @@ int Coop::inventorySlot(int obj) const {
 bool Coop::portraitShown(int kid) const {
 	int slot = _vm->getVerbSlot(kCoopFirstKidVerb + kid - 1, 0);
 	return slot != 0 && _vm->_verbs[slot].curmode == 1;
+}
+
+// The story has made a kid available in the other copy (Laverne let out of
+// the tree, say): the portrait to switch to them belongs here as well.
+void Coop::showPortrait(int kid) {
+	// (Nobody has a portrait of the kid they are playing.)
+	if (kid == _vm->VAR(_vm->VAR_EGO))
+		return;
+	for (int i = 1; i < _vm->_numVerbs; i++) {
+		VerbSlot &verb = _vm->_verbs[i];
+		if (verb.verbid != kCoopFirstKidVerb + kid - 1 || verb.curmode == 1)
+			continue;
+		verb.curmode = 1;
+		// (Put away for a scene, it comes back shown.)
+		if (verb.saveid == 0)
+			_vm->drawVerb(i, 0);
+		if (_log)
+			debug(0, "Coop: the portrait of kid %d is shown here too", kid);
+	}
+}
+
+void Coop::sendPortraits() {
+	for (int kid = 1; kid <= 3; kid++) {
+		bool shown = portraitShown(kid);
+		if (shown && !_portraitSent[kid])
+			put(kCoopPortrait, kid, 1);
+		_portraitSent[kid] = shown;
+	}
 }
 
 void Coop::put(byte type, uint16 index, uint32 value, byte extra) {
@@ -442,6 +471,11 @@ int Coop::apply(const byte *p, int len) {
 			_peerBusy = value != 0;
 			if (_log)
 				debug(0, "Coop: the other copy is %s", _peerBusy ? "in a scene" : "free");
+			continue;
+		}
+		if (type == kCoopPortrait) {
+			if (index >= 1 && index <= 3)
+				showPortrait(index);
 			continue;
 		}
 		if (type == kCoopPlace) {
@@ -1136,6 +1170,7 @@ void Coop::tick() {
 				sendKids();
 			if (_movedPending)
 				movedByStory();
+			sendPortraits();
 			if (!_host) {
 				bool busy = _vm->vm.cutSceneStackPointer != 0 || _vm->_userPut <= 0 || _scene != 0 || _movedPending;
 				if (busy != _busySent) {
@@ -1198,12 +1233,39 @@ void Coop::selfTest() {
 			kidPlace(3).room, kidPlace(3).x, kidPlace(3).y);
 		debug(0, "Coop: portraits shown: %d %d %d", portraitShown(1), portraitShown(2), portraitShown(3));
 	}
+	if (_test == 19) {
+		// The painted tree is cut down (again).
+		if (_ticks == 120) {
+			debug(0, "Coop: test: the tree scene starts here");
+			_vm->_bitVars[12 >> 3] |= 1 << (12 & 7);
+			_vm->runScript(19, 0, 0, nullptr);
+		}
+		return;
+	}
 	int john = kCoopJohns[_kid == 1 ? 0 : (_kid == 3 ? 1 : 2)].object;
 	if (_test == kCoopFinaleScript) {
 		if (_togetherTicks == 150) {
 			debug(0, "Coop: test: the end of the game starts here");
 			_vm->runScript(kCoopFinaleScript, 0, 0, nullptr);
 		}
+		return;
+	}
+	if (_test == 104 || _test == 105) {
+		// As before Laverne is let out: no portrait of hers in either
+		// copy; then one of them (105) shows it, as the story does.
+		int slot = _vm->getVerbSlot(kCoopFirstKidVerb + 1, 0);
+		if (_togetherTicks == 100 && slot) {
+			_vm->_verbs[slot].curmode = 0;
+			_portraitSent[2] = false;
+			_test = -_test;
+		}
+		return;
+	}
+	if (_test == -105 && _togetherTicks == 250) {
+		for (int i = 1; i < _vm->_numVerbs; i++)
+			if (_vm->_verbs[i].verbid == kCoopFirstKidVerb + 1)
+				_vm->_verbs[i].curmode = 1;
+		debug(0, "Coop: test: the portrait of kid 2 is shown");
 		return;
 	}
 	if (_test == 51) {

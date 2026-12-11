@@ -121,6 +121,9 @@ private:
 	void placeKid(int kid, const CoopPlace &place);
 	void sendKids();
 	void movedByStory();
+	void showPortrait(int kid);
+	void sendPortraits();
+	bool _portraitSent[4];
 	CoopPlace _seenKid[4];
 	CoopPlace _moved;
 	/** A scene is going on in the other copy / we said so of ours. */
