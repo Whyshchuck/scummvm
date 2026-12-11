@@ -32,6 +32,15 @@ namespace Scumm {
 class ScummEngine;
 struct CoopRaw;
 
+/** Where a kid is, and what they look like. */
+struct CoopPlace {
+	int room, x, y, facing, costume;
+	CoopPlace() : room(0), x(0), y(0), facing(0), costume(0) {}
+	bool operator==(const CoopPlace &o) const {
+		return room == o.room && x == o.x && y == o.y && facing == o.facing && costume == o.costume;
+	}
+};
+
 /**
  * Two players, two copies of the game, one world.
  *
@@ -108,6 +117,16 @@ private:
 	int _fakeTicks;
 	void playScene();
 	void updatePause();
+	CoopPlace kidPlace(int kid) const;
+	void placeKid(int kid, const CoopPlace &place);
+	void sendKids();
+	void movedByStory();
+	CoopPlace _seenKid[4];
+	CoopPlace _moved;
+	/** A scene is going on in the other copy / we said so of ours. */
+	bool _peerBusy, _busySent;
+	bool _movedPending;
+	uint32 _menuRefused;
 	/** The kids are one: the game goes on in the host alone. */
 	bool _finale;
 	/** The host loaded a game it has not handed over yet. */

@@ -63,6 +63,8 @@ enum {
 	kCoopAskMenu = 'm', // to the host: open the game's menu
 	kCoopMusic = 'U',   // this copy's music is the one to hear now
 	kCoopScene = 'G',   // our kid finds what was sent; followed by what they say
+	kCoopPlace = 'A',   // index: a kid; byte: the story put them there; followed by where they are
+	kCoopBusy = 'b',    // value: a scene is going on in this copy (1) or not (0)
 	kCoopPause = 'P',   // value: the host's menu is open (1) or shut again (0)
 	kCoopRecord = 8
 };
@@ -120,7 +122,7 @@ Coop *Coop::create(ScummEngine *vm) {
 
 Coop::Coop(ScummEngine *vm, bool host, int kid) : _vm(vm), _host(host), _kid(kid), _peerKid(0), _linked(false), _together(false),
 		_loading(false), _johnChanged(false), _split(false), _injecting(false), _layout(kCoopLayoutNone), _view(kCoopViewHost), _mouseX(160), _mouseY(100),
-		_mouse(0), _peerMouse(0), _lastClicker(0), _keyboard(host), _shift(false), _lastKid(kid), _reloading(false), _menu(false), _paused(false), _active(false), _fakeTicks(0), _finale(false), _solo(false), _pauseSent(false), _scene(0), _sceneWait(0), _holding(0), _sceneX(0), _sceneY(0), _sceneRoom(0), _sceneFacing(0), _music(host), _room(0), _settling(0), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
+		_mouse(0), _peerMouse(0), _lastClicker(0), _keyboard(host), _shift(false), _lastKid(kid), _reloading(false), _menu(false), _paused(false), _active(false), _fakeTicks(0), _peerBusy(false), _busySent(false), _movedPending(false), _menuRefused(0), _finale(false), _solo(false), _pauseSent(false), _scene(0), _sceneWait(0), _holding(0), _sceneX(0), _sceneY(0), _sceneRoom(0), _sceneFacing(0), _music(host), _room(0), _settling(0), _log(false), _test(0), _ticks(0), _togetherTicks(0) {
 	_vars = kCoopDottVars;
 	_numVars = ARRAYSIZE(kCoopDottVars);
 	_bits = kCoopDottBits;
@@ -203,6 +205,69 @@ void Coop::snapshot() {
 		if (_vm->_newNames[i])
 			_seenNames[_vm->_newNames[i]] = nameOf(i);
 	}
+	for (int kid = 1; kid <= 3; kid++)
+		_seenKid[kid] = kidPlace(kid);
+}
+
+// Where a kid is. Each copy moves its own kid about, and the story moves
+// any of them now and then; the other copy has to know, or a game saved
+// here would put them back where they were long ago.
+CoopPlace Coop::kidPlace(int kid) const {
+	Actor *a = _vm->derefActor(kid, "Coop::kidPlace");
+	CoopPlace place;
+	place.room = a->getRoom();
+	place.x = a->getPos().x;
+	place.y = a->getPos().y;
+	place.facing = a->getFacing();
+	place.costume = a->_costume;
+	return place;
+}
+
+void Coop::placeKid(int kid, const CoopPlace &place) {
+	Actor *a = _vm->derefActor(kid, "Coop::placeKid");
+	if (place.costume && a->_costume != place.costume)
+		a->setActorCostume(place.costume);
+	a->putActor(place.x, place.y, place.room);
+	if (a->_costume && a->getFacing() != place.facing)
+		a->setDirection(place.facing);
+}
+
+void Coop::sendKids() {
+	for (int kid = 1; kid <= 3; kid++) {
+		CoopPlace now = kidPlace(kid);
+		if (now == _seenKid[kid])
+			continue;
+		bool theirs = (kid == _peerKid && kid != _kid);
+		// The other player's kid is theirs to move. Only the story moves
+		// them here: that counts when it takes them to another room.
+		if (theirs && now.room == _seenKid[kid].room)
+			continue;
+		_seenKid[kid] = now;
+		byte rec[10];
+		WRITE_LE_UINT16(rec, now.room);
+		WRITE_LE_UINT16(rec + 2, (uint16)now.x);
+		WRITE_LE_UINT16(rec + 4, (uint16)now.y);
+		WRITE_LE_UINT16(rec + 6, now.facing);
+		WRITE_LE_UINT16(rec + 8, now.costume);
+		put(kCoopPlace, kid, sizeof(rec), theirs ? 1 : 0);
+		for (uint i = 0; i < sizeof(rec); i++)
+			_out.push_back(rec[i]);
+		if (theirs)
+			debug(0, "Coop: the story takes actor %d to room %d", kid, now.room);
+	}
+}
+
+// The story took our kid to another room, in a scene the other copy played.
+void Coop::movedByStory() {
+	if (_loading || _scene || _vm->vm.cutSceneStackPointer != 0 || _vm->_userPut <= 0 || _vm->VAR(_vm->VAR_EGO) != _kid)
+		return;
+	_movedPending = false;
+	debug(0, "Coop: the story took actor %d to room %d", _kid, _moved.room);
+	Actor *a = _vm->derefActor(_kid, "Coop::movedByStory");
+	_vm->_sentenceNum = 0;
+	a->stopActorMoving();
+	placeKid(_kid, _moved);
+	_vm->actorFollowCamera(_kid);
 }
 
 // The name an object was given, as the game keeps it.
@@ -302,6 +367,7 @@ void Coop::handOver() {
 	snapshot();
 	_together = true;
 	_solo = false;
+	_peerBusy = false;
 	// Whoever played until now keeps their mouse.
 	_mouse = _lastClicker;
 	if (_mouse)
@@ -336,7 +402,7 @@ int Coop::apply(const byte *p, int len) {
 		byte extra = p[1];
 		int index = READ_LE_UINT16(p + 2);
 		uint32 value = READ_LE_UINT32(p + 4);
-		uint32 more = (type == kCoopGame || type == kCoopCarried || type == kCoopName || type == kCoopScene) ? value : 0;
+		uint32 more = (type == kCoopGame || type == kCoopCarried || type == kCoopName || type == kCoopScene || type == kCoopPlace) ? value : 0;
 		if ((uint32)(len - used - kCoopRecord) < more)
 			break;
 		const byte *data = p + kCoopRecord;
@@ -370,6 +436,31 @@ int Coop::apply(const byte *p, int len) {
 		if (type == kCoopMusic) {
 			if (!_finale)
 				_music = false;
+			continue;
+		}
+		if (type == kCoopBusy) {
+			_peerBusy = value != 0;
+			if (_log)
+				debug(0, "Coop: the other copy is %s", _peerBusy ? "in a scene" : "free");
+			continue;
+		}
+		if (type == kCoopPlace) {
+			if (_together && index >= 1 && index <= 3 && more == 10) {
+				CoopPlace place;
+				place.room = READ_LE_UINT16(data);
+				place.x = (int16)READ_LE_UINT16(data + 2);
+				place.y = (int16)READ_LE_UINT16(data + 4);
+				place.facing = READ_LE_UINT16(data + 6);
+				place.costume = READ_LE_UINT16(data + 8);
+				if (index != _kid) {
+					placeKid(index, place);
+					_seenKid[index] = place;
+				} else if (extra) {
+					// The story took our kid somewhere else, over there.
+					_moved = place;
+					_movedPending = true;
+				}
+			}
 			continue;
 		}
 		if (type == kCoopScene) {
@@ -698,7 +789,8 @@ void Coop::updateLayout() {
 		static const char *const names[4] = { "", "Bernard", "Laverne", "Hoagie" };
 		const char *ask = "click with your mouse";
 		coopWinDecor(_view == kCoopViewSplit, names[_kid & 3], names[_peerKid & 3],
-			(_together && !_mouse) ? ask : "", (_together && _mouse && !_peerMouse) ? ask : "");
+			(_together && !_mouse) ? ask : "", (_together && _mouse && !_peerMouse) ? ask :
+				(_menuRefused > _vm->_system->getMillis() ? "F5 when this scene is over" : ""));
 	}
 	int want;
 	if (_view == kCoopViewSplit)
@@ -742,6 +834,15 @@ void Coop::key(int vk, bool down) {
 		case 0x28: code = Common::KEYCODE_DOWN; break;
 		default: return;
 		}
+	}
+	// A game saved while the other copy is in the middle of a scene would
+	// have half of that scene in it: the menu waits for the scene to end.
+	if (code == Common::KEYCODE_F5 && _host && _together && !_finale && _peerBusy) {
+		if (down) {
+			_menuRefused = _vm->_system->getMillis() + 3000;
+			debug(0, "Coop: no menu while the other copy is in a scene");
+		}
+		return;
 	}
 	// F5 is the game's own menu. There is one, the host's, for both players.
 	if (code == Common::KEYCODE_F5 && !_host) {
@@ -973,6 +1074,8 @@ void Coop::tick() {
 			snapshot();
 			_together = true;
 			debug(0, "Coop: playing together");
+			_busySent = false;
+			_movedPending = false;
 			// (The game that was loaded takes a moment to find its room.)
 			_settling = 60;
 			if (_split) {
@@ -1026,8 +1129,23 @@ void Coop::tick() {
 		}
 		if (_host && !_together && !_reloading && canHandOver())
 			handOver();
-		else if (_together && !_loading && !_reloading && !_finale)
+		else if (_together && !_loading && !_reloading && !_finale) {
 			sendChanges();
+			// (Not while the game shows a scene it will take back.)
+			if (!_holding)
+				sendKids();
+			if (_movedPending)
+				movedByStory();
+			if (!_host) {
+				bool busy = _vm->vm.cutSceneStackPointer != 0 || _vm->_userPut <= 0 || _scene != 0 || _movedPending;
+				if (busy != _busySent) {
+					_busySent = busy;
+					put(kCoopBusy, 0, busy ? 1 : 0);
+					if (_log)
+						debug(0, "Coop: we are %s", busy ? "in a scene" : "free");
+				}
+			}
+		}
 		flush();
 	}
 	if (_holding > 0)
@@ -1076,6 +1194,8 @@ void Coop::selfTest() {
 		for (int i = 1; i <= count[_kid]; i++)
 			mine += Common::String::format(" %d", _vm->findInventory(_kid, i));
 		debug(0, "Coop: kid %d carries:%s; in the Chron-O-John: %d", _kid, mine.c_str(), _vm->_scummVars[kCoopVarInJohn]);
+		debug(0, "Coop: kids at %d:%d,%d %d:%d,%d %d:%d,%d", kidPlace(1).room, kidPlace(1).x, kidPlace(1).y, kidPlace(2).room, kidPlace(2).x, kidPlace(2).y,
+			kidPlace(3).room, kidPlace(3).x, kidPlace(3).y);
 		debug(0, "Coop: portraits shown: %d %d %d", portraitShown(1), portraitShown(2), portraitShown(3));
 	}
 	int john = kCoopJohns[_kid == 1 ? 0 : (_kid == 3 ? 1 : 2)].object;
@@ -1085,6 +1205,17 @@ void Coop::selfTest() {
 			_vm->runScript(kCoopFinaleScript, 0, 0, nullptr);
 		}
 		return;
+	}
+	if (_test == 51) {
+		// As the story does: the other player's kid ends up in another room.
+		if (_togetherTicks == 150 && _peerKid)
+			_vm->derefActor(_peerKid, "Coop::selfTest")->putActor(293, 132, 51);
+		return;
+	}
+	if (_test == 1 && _host && _togetherTicks > 150 && _togetherTicks < 260 && _peerBusy && !_menuRefused) {
+		// (The other copy is showing its kid find the thing just now.)
+		key(0x74, true);
+		key(0x74, false);
 	}
 	if (_test == 7) {
 		// Put the first thing we carry into the Chron-O-John.
