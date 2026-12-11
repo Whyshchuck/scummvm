@@ -918,6 +918,7 @@ void Coop::selfTest() {
 		for (int i = 1; i <= count[_kid]; i++)
 			mine += Common::String::format(" %d", _vm->findInventory(_kid, i));
 		debug(0, "Coop: kid %d carries:%s; in the Chron-O-John: %d", _kid, mine.c_str(), _vm->_scummVars[kCoopVarInJohn]);
+		debug(0, "Coop: portraits shown: %d %d %d", portraitShown(1), portraitShown(2), portraitShown(3));
 	}
 	int john = kCoopJohns[_kid == 1 ? 0 : (_kid == 3 ? 1 : 2)].object;
 	if (_test == 7) {
