@@ -29,6 +29,7 @@
 #include "gob/gob.h"
 #include "gob/twomice.h"
 #include "gob/global.h"
+#include "gob/dataio.h"
 #include "gob/game.h"
 #include "gob/draw.h"
 #include "gob/video.h"
@@ -62,7 +63,7 @@ enum {
 
 TwoMice::TwoMice(GobEngine *vm) : _vm(vm), _started(false), _test(false), _visible(true), _parked(false),
 	_focus(0), _buttons(kMouseButtonsNone), _startTime(0), _lastShot(0), _shots(0), _scriptAt(0),
-	_atHotspots(false), _levelSeen(false), _downTime(0) {
+	_atHotspots(false), _levelSeen(false), _downTime(0), _jump(0) {
 
 	for (int i = 0; i < 2; i++) {
 		Pointer &p = _pointers[i];
@@ -92,9 +93,9 @@ TwoMice::TwoMice(GobEngine *vm) : _vm(vm), _started(false), _test(false), _visib
 			ev.absolute = true;
 			ev.time = ms;
 			_script.push_back(ev);
-			if (button == 9) {
-				// (A press of Escape.)
-				_script.back().button = 9;
+			if (button >= 9 && button <= 11) {
+				// (A press of Escape, of ] or of [.)
+				_script.back().button = button;
 			} else if (button) {
 				ev.button = button;
 				_script.push_back(ev);
@@ -141,10 +142,11 @@ void TwoMice::fakeInput() {
 	uint32 now = g_system->getMillis() - _startTime;
 	while (_scriptAt < _script.size() && (uint32)_script[_scriptAt].time <= now) {
 		const TwoMiceRaw &ev = _script[_scriptAt++];
-		if (ev.button == 9) {
+		if (ev.button >= 9 && ev.button <= 11) {
 			Common::Event key;
 			key.type = Common::EVENT_KEYDOWN;
-			key.kbd = Common::KeyState(Common::KEYCODE_ESCAPE, 27);
+			key.kbd = ev.button == 9 ? Common::KeyState(Common::KEYCODE_ESCAPE, 27) :
+				(ev.button == 10 ? Common::KeyState(Common::KEYCODE_RIGHTBRACKET, ']') : Common::KeyState(Common::KEYCODE_LEFTBRACKET, '['));
 			g_system->getEventManager()->pushEvent(key);
 			key.type = Common::EVENT_KEYUP;
 			g_system->getEventManager()->pushEvent(key);
@@ -229,6 +231,33 @@ void TwoMice::own() {
 		return;
 	if (goblinFree(_focus))
 		takeGoblin(_focus);
+}
+
+// Leave this level for another the way an exit does: the name of the level
+// to go to, and the sign that the goblins are on their way out.
+void TwoMice::jumpNow() {
+	int by = _jump;
+	_jump = 0;
+	if (!_atHotspots || !_vm->_inter || !_vm->_inter->_variables || !_vm->_game)
+		return;
+	const Common::String &tot = _vm->_game->_curTotFile;
+	if (!tot.hasPrefixIgnoreCase("gob") || tot.size() < 5 || !Common::isDigit(tot[3]) || !Common::isDigit(tot[4]))
+		return;
+	int level = (tot[3] - '0') * 10 + (tot[4] - '0') + by;
+	if (level < 0 || level > 22)
+		return;
+	// (The levels come in three archives; the game changes them on its
+	// way from one part to the next.)
+	int from = level - by;
+	int partFrom = from < 4 ? 0 : (from < 14 ? 1 : 2), part = level < 4 ? 0 : (level < 14 ? 1 : 2);
+	static const char *const archives[3] = { "INTRO.STK", "DISK2.STK", "DISK3.STK" };
+	if (part != partFrom)
+		_archive = archives[part];
+	WRITE_VARO_STR(14936, Common::String::format("GOB%02d", level).c_str());
+	WRITE_VARO_UINT32(7532, 0);
+	WRITE_VARO_UINT32(64, 100);
+	WRITE_VARO_UINT32(240, 2);
+	log("jump to level %d", level);
 }
 
 void TwoMice::focus(int player) {
@@ -351,6 +380,16 @@ bool TwoMice::poll(MouseButtons &buttons, int16 &x, int16 &y) {
 		_pending.erase(_pending.begin(), _pending.begin() + done);
 
 	own();
+	if (_jump)
+		jumpNow();
+	if (!_archive.empty() && _vm->_game && !_vm->_game->_curTotFile.hasPrefixIgnoreCase("gob")) {
+		_vm->_dataIO->closeArchive(true);
+		_vm->_dataIO->openArchive(_archive, true);
+		if (_vm->_inter && _vm->_inter->_variables)
+			WRITE_VARO_STR(1924, _archive.c_str());
+		log("archive %s", _archive.c_str());
+		_archive.clear();
+	}
 
 	buttons = _buttons;
 	x = (int16)_pointers[_focus].x;

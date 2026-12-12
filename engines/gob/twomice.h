@@ -24,6 +24,7 @@
 
 #include "common/scummsys.h"
 #include "common/array.h"
+#include "common/str.h"
 
 #include "gob/util.h"
 
@@ -74,6 +75,8 @@ public:
 	void paused(bool pause);
 	// The game has taken the click; the button may stay down as long as it likes.
 	void clickSeen() { _buttons = kMouseButtonsNone; }
+	// For looking around (temporary): go to the level after or before this one.
+	void jump(int by) { _jump = by; }
 	// The game is asking the players what to do next.
 	void atHotspots(bool there) { _atHotspots = there; }
 
@@ -105,12 +108,15 @@ private:
 	bool _atHotspots;
 	bool _levelSeen;
 	uint32 _downTime;
+	int _jump;
+	Common::String _archive; // the game's files to change to, once the level is left
 
 	void focus(int player);
 	bool inLevel() const;
 	bool goblinFree(int goblin) const;
 	void takeGoblin(int goblin);
 	void own();
+	void jumpNow();
 	void loadCursor(int16 id, int8 index);
 	void drawPointer(Pointer &p, bool second);
 	void fakeInput();

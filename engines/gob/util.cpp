@@ -144,6 +144,11 @@ void Util::processInput(bool scroll) {
 					_vm->pauseGame();
 				break;
 			}
+			// (Temporary, for looking around: ] and [ go to the next and the previous level.)
+			if (twoMice && ((event.kbd.keycode == Common::KEYCODE_RIGHTBRACKET) || (event.kbd.keycode == Common::KEYCODE_LEFTBRACKET))) {
+				_vm->_twoMice->jump((event.kbd.keycode == Common::KEYCODE_RIGHTBRACKET) ? 1 : -1);
+				break;
+			}
 			addKeyToBuffer(event.kbd);
 			break;
 		case Common::EVENT_KEYUP:
