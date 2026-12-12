@@ -170,6 +170,34 @@ void twoMiceWinPark(bool on) {
 	}
 }
 
+// The window without its frame, over the whole of the screen it is on (one
+// line short of it, so that the system does not take it for a full-screen
+// program and change the way the screen is driven), and back.
+static WINDOWPLACEMENT g_micePlacement;
+static LONG_PTR g_miceStyle = 0;
+
+void twoMiceWinWholeScreen(bool on) {
+	HWND window = miceWindow();
+	if (!window)
+		return;
+	if (on) {
+		g_micePlacement.length = sizeof(g_micePlacement);
+		GetWindowPlacement(window, &g_micePlacement);
+		g_miceStyle = GetWindowLongPtrW(window, GWL_STYLE);
+		MONITORINFO mi;
+		mi.cbSize = sizeof(mi);
+		GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mi);
+		ShowWindow(window, SW_RESTORE);
+		SetWindowLongPtrW(window, GWL_STYLE, (g_miceStyle & ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)) | WS_POPUP);
+		SetWindowPos(window, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+			mi.rcMonitor.bottom - mi.rcMonitor.top - 1, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+	} else if (g_miceStyle) {
+		SetWindowLongPtrW(window, GWL_STYLE, g_miceStyle);
+		SetWindowPlacement(window, &g_micePlacement);
+		SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+	}
+}
+
 // How many pixels across the game's picture is in its window.
 int twoMiceWinGameWidth() {
 	RECT r;
@@ -191,6 +219,7 @@ int twoMiceWinPoll(TwoMiceRaw *, int) { return 0; }
 bool twoMiceWinActive() { return false; }
 void twoMiceWinPark(bool) {}
 int twoMiceWinGameWidth() { return 960; }
+void twoMiceWinWholeScreen(bool) {}
 
 } // End of namespace Gob
 

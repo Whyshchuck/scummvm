@@ -63,7 +63,7 @@ enum {
 
 TwoMice::TwoMice(GobEngine *vm) : _vm(vm), _started(false), _test(false), _visible(true), _parked(false),
 	_focus(0), _buttons(kMouseButtonsNone), _startTime(0), _lastShot(0), _shots(0), _scriptAt(0),
-	_atHotspots(false), _levelSeen(false), _downTime(0), _jump(0) {
+	_atHotspots(false), _levelSeen(false), _downTime(0), _jump(0), _wholeScreen(false) {
 
 	for (int i = 0; i < 2; i++) {
 		Pointer &p = _pointers[i];
@@ -275,6 +275,18 @@ bool TwoMice::poll(MouseButtons &buttons, int16 &x, int16 &y) {
 		_pending.push_back(raw[i]);
 	fakeInput();
 	shot();
+
+	// Alt+Enter: not the system's full screen (a picture that goes black
+	// while the mouse is held in it is a trap), but the same window without
+	// its frame, as large as the screen it is on.
+	if (!_test && g_system->getFeatureState(OSystem::kFeatureFullscreenMode)) {
+		g_system->beginGFXTransaction();
+		g_system->setFeatureState(OSystem::kFeatureFullscreenMode, false);
+		g_system->endGFXTransaction();
+		_wholeScreen = !_wholeScreen;
+		twoMiceWinWholeScreen(_wholeScreen);
+		log("whole screen %d", (int)_wholeScreen);
+	}
 
 	bool here = _test || twoMiceWinActive();
 	if (!_test) {

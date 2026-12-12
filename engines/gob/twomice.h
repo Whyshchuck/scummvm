@@ -46,6 +46,7 @@ int twoMiceWinPoll(TwoMiceRaw *out, int max);
 bool twoMiceWinActive();
 void twoMiceWinPark(bool on);
 int twoMiceWinGameWidth();
+void twoMiceWinWholeScreen(bool on);
 
 // Gobliins 2 for two players at one computer: two mice, two pointers, each
 // player has a goblin of their own. The game itself knows one pointer and one
@@ -109,6 +110,7 @@ private:
 	bool _levelSeen;
 	uint32 _downTime;
 	int _jump;
+	bool _wholeScreen;
 	Common::String _archive; // the game's files to change to, once the level is left
 
 	void focus(int player);
