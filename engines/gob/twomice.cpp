@@ -238,6 +238,9 @@ void TwoMice::own() {
 void TwoMice::jumpNow() {
 	int by = _jump;
 	_jump = 0;
+	// (Only where it was asked for: it is no way to play the game.)
+	if (!getenv("SCUMMVM_TWO_MICE_JUMP"))
+		return;
 	if (!_atHotspots || !_vm->_inter || !_vm->_inter->_variables || !_vm->_game)
 		return;
 	const Common::String &tot = _vm->_game->_curTotFile;
