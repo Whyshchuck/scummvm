@@ -23,6 +23,9 @@
 
 #include "common/system.h"
 #include "common/events.h"
+#include "backends/keymapper/keymapper.h"
+#include "backends/keymapper/keymap.h"
+#include "backends/keymapper/action.h"
 #include "graphics/paletteman.h"
 #include "graphics/surface.h"
 
@@ -110,6 +113,8 @@ TwoMice::TwoMice(GobEngine *vm) : _vm(vm), _started(false), _test(false), _visib
 	}
 
 	_started = twoMiceWinStart(_test);
+	if (_started && !_test)
+		takeFullscreenKey();
 	log("two mice: %s", _started ? "on" : "not available");
 }
 
@@ -235,6 +240,31 @@ void TwoMice::own() {
 
 // Leave this level for another the way an exit does: the name of the level
 // to go to, and the sign that the goblins are on their way out.
+// Alt+Enter is taken away from the backend: its full screen is a window of
+// exactly the size of the screen, which some systems then drive in another
+// way, and the picture can stay black. The key comes to the game instead.
+void TwoMice::takeFullscreenKey() {
+	Common::Keymapper *keymapper = g_system->getEventManager()->getKeymapper();
+	Common::Keymap *keymap = keymapper ? keymapper->getKeymap("sdl-graphics") : nullptr;
+	if (!keymap)
+		return;
+	const Common::Keymap::ActionArray &actions = keymap->getActions();
+	for (uint i = 0; i < actions.size(); i++) {
+		if (!strcmp(actions[i]->id, "FULS")) {
+			keymap->unregisterMapping(actions[i]);
+			break;
+		}
+	}
+}
+
+void TwoMice::toggleWholeScreen() {
+	if (_test)
+		return;
+	_wholeScreen = !_wholeScreen;
+	twoMiceWinWholeScreen(_wholeScreen);
+	log("whole screen %d", (int)_wholeScreen);
+}
+
 void TwoMice::jumpNow() {
 	int by = _jump;
 	_jump = 0;

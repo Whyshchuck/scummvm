@@ -154,8 +154,25 @@ bool twoMiceWinActive() {
 	return window && GetForegroundWindow() == window;
 }
 
+static bool g_miceWhole = false;
+
+// Over the whole screen the window is kept above the taskbar, which would
+// cover the bottom line of the game otherwise, but only while it is the one
+// in use, so that another program can still be brought in front of it.
+static void miceOnTop(HWND window, bool on) {
+	if (!window)
+		return;
+	// (What the window really is, not what it was last made: the library
+	// that owns it takes it down from the top whenever it places it anew.)
+	bool is = (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+	if (on == is)
+		return;
+	SetWindowPos(window, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
 void twoMiceWinPark(bool on) {
 	HWND window = miceWindow();
+	miceOnTop(window, on && g_miceWhole);
 	if (on && window) {
 		RECT client;
 		GetClientRect(window, &client);
@@ -191,7 +208,11 @@ void twoMiceWinWholeScreen(bool on) {
 		SetWindowLongPtrW(window, GWL_STYLE, (g_miceStyle & ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)) | WS_POPUP);
 		SetWindowPos(window, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
 			mi.rcMonitor.bottom - mi.rcMonitor.top - 1, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+		g_miceWhole = true;
+		miceOnTop(window, GetForegroundWindow() == window);
 	} else if (g_miceStyle) {
+		g_miceWhole = false;
+		miceOnTop(window, false);
 		SetWindowLongPtrW(window, GWL_STYLE, g_miceStyle);
 		SetWindowPlacement(window, &g_micePlacement);
 		SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);

@@ -78,6 +78,7 @@ public:
 	void clickSeen() { _buttons = kMouseButtonsNone; }
 	// For looking around (temporary): go to the level after or before this one.
 	void jump(int by) { _jump = by; }
+	void toggleWholeScreen();
 	// The game is asking the players what to do next.
 	void atHotspots(bool there) { _atHotspots = there; }
 
@@ -119,6 +120,7 @@ private:
 	void takeGoblin(int goblin);
 	void own();
 	void jumpNow();
+	void takeFullscreenKey();
 	void loadCursor(int16 id, int8 index);
 	void drawPointer(Pointer &p, bool second);
 	void fakeInput();

@@ -144,6 +144,11 @@ void Util::processInput(bool scroll) {
 					_vm->pauseGame();
 				break;
 			}
+			// Alt+Enter: the window over the whole screen, and back.
+			if (twoMice && (event.kbd.keycode == Common::KEYCODE_RETURN || event.kbd.keycode == Common::KEYCODE_KP_ENTER) && event.kbd.hasFlags(Common::KBD_ALT)) {
+				_vm->_twoMice->toggleWholeScreen();
+				break;
+			}
 			// (Temporary, for looking around: ] and [ go to the next and the previous level.)
 			if (twoMice && ((event.kbd.keycode == Common::KEYCODE_RIGHTBRACKET) || (event.kbd.keycode == Common::KEYCODE_LEFTBRACKET))) {
 				_vm->_twoMice->jump((event.kbd.keycode == Common::KEYCODE_RIGHTBRACKET) ? 1 : -1);
